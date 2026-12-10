@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Scandell's Store</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+/* 60% blanco, 30% negro, 10% dorado */
+:root{--bg:#fff;--ink:#111;--gold:#b8912f;--gold-soft:#f6efdc;--muted:#666;--line:#e6e6e6;--bad:#a32d22;--ok:#216b3a;color-scheme:light}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif;padding-bottom:calc(80px + env(safe-area-inset-bottom,0px))}
+header{background:var(--ink);color:#fff;padding:calc(14px + env(safe-area-inset-top,0px)) 16px 14px;display:flex;align-items:center;gap:10px;border-bottom:3px solid var(--gold)}
+header img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:#fff}
+header b{font:700 20px Georgia,serif}
+main{max-width:640px;margin:0 auto;padding:16px}
+h2{font:700 20px Georgia,serif;margin:4px 0 12px}
+h3{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin:20px 0 8px}
+nav{position:fixed;inset:auto 0 0 0;background:var(--ink);display:flex;padding-bottom:env(safe-area-inset-bottom,0px)}
+nav button{flex:1;background:none;border:0;border-radius:0;color:#bbb;padding:16px 2px;font-size:13px}
+nav button.on{color:#fff;box-shadow:inset 0 3px var(--gold)}
+button{font:inherit;border:1px solid var(--ink);background:#fff;color:var(--ink);border-radius:8px;padding:10px 14px;cursor:pointer}
+button.pri{background:var(--ink);color:#fff}
+button.gold{background:var(--gold);border-color:var(--gold);color:#111;font-weight:700}
+button.del{border-color:var(--bad);color:var(--bad)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--gold);outline-offset:1px}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 3px}
+input,select,textarea{width:100%;font:inherit;padding:10px;border:1px solid #bbb;border-radius:8px;background:#fff;color:var(--ink)}
+input[type=checkbox]{width:auto;margin-right:8px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1;min-width:0}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.actions .wide{grid-column:1/-1}
+.totals{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tot{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.tot span{display:block;font-size:13px;color:var(--muted)}
+.tot b{font-size:21px;font-variant-numeric:tabular-nums}
+.tot small{display:block;color:var(--muted);font-size:12px}
+.tot.main{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tot.main span,.tot.main small{color:#ddd}
+.item{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:12px 0}
+.item>div{min-width:0;overflow-wrap:anywhere}
+.item small{display:block;color:var(--muted)}
+.item .r{text-align:right;flex:none;font-variant-numeric:tabular-nums}
+.chip{display:inline-block;font-size:12px;border-radius:20px;padding:1px 9px;border:1px solid}
+.Pagada{color:var(--ok)}.Pendiente{color:#7a5a00;background:var(--gold-soft)}.Parcial{color:#1d4f91}.Vencida{color:var(--bad)}.Cancelada{color:#777;text-decoration:line-through}
+.line{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+.sum{background:var(--gold-soft);border-radius:10px;padding:12px;margin-top:14px;font-variant-numeric:tabular-nums}
+.sum div{display:flex;justify-content:space-between;gap:10px}
+#preview{width:100%;border:1px solid var(--line);border-radius:8px;display:block}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(80px + env(safe-area-inset-bottom,0px));background:var(--ink);color:#fff;border-left:4px solid var(--gold);padding:12px;border-radius:8px;z-index:5}
+.empty{color:var(--muted);padding:20px 0;text-align:center}
+</style>
+</head>
+<body>
+<header><img id="hlogo" alt="" src="icon-192.png"><b id="hname">Scandell's Store</b></header>
+<main id="app"></main>
+<nav>
+<button data-go="home">Facturas</button>
+<button data-go="clients">Clientes</button>
+<button data-go="accounts">Cuentas</button>
+<button data-go="settings">Ajustes</button>
+</nav>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+const KEY='scandell-v1';
+const METHODS=['Efectivo USD','Efectivo CUP','Zelle','Transferencia CUP (Transfermóvil)'];
+const ORDER=['Recibido','Comprado','En Islago (Miami)','En camino a Cuba','Listo para entregar','Entregado'];
+const DEF={name:"Scandell's Store",phone:'',logo:'',rate:'',next:1,
+ mail:"Hola {nombre}:\n\n¡Muchas gracias por tu compra en {negocio}! Adjunto encontrarás tu factura {numero} por un total de {total}.\n\nEs un placer atenderte. Quedamos a tu disposición para cualquier duda.\n\nUn cordial saludo,\n{negocio}"};
+const blank=()=>({s:{...DEF},clients:[],invoices:[],accounts:{}});
+let db=blank();
+try{const d=JSON.parse(localStorage.getItem(KEY));if(d)db={...db,...d,s:{...DEF,...d.s}}}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db));return true}catch(e){toast('No se pudo guardar. Libera espacio o quita el logo.');return false}};
+
+const $=s=>document.querySelector(s);
+const app=$('#app');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const num=v=>{const n=parseFloat(String(v??'').replace(',','.'));return isFinite(n)&&n>0?n:0};
+const cents=v=>Math.round(num(v)*100);
+const usd=c=>(c/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' USD';
+const cup=(c,rate)=>Math.round(c/100*num(rate)).toLocaleString('en-US')+' CUP';
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const fdate=s=>s?s.split('-').reverse().join('/'):'';
+let toastT;
+function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,4500)}
+
+function calc(inv){
+ const sub=inv.items.reduce((a,i)=>a+Math.round(num(i.qty)*cents(i.price)),0);
+ const disc=Math.min(cents(inv.discount),sub);
+ const tax=cents(inv.tax),ship=cents(inv.ship);
+ const total=sub-disc+tax+ship;
+ const paid=(inv.payments||[]).reduce((a,p)=>a+p.usdCents,0);
+ return {sub,disc,tax,ship,total,paid,due:Math.max(total-paid,0)};
+}
+function status(inv){
+ if(inv.cancelled)return 'Cancelada';
+ const t=calc(inv);
+ if(t.total>0&&t.due===0)return 'Pagada';
+ if(inv.dueDate&&inv.dueDate<today())return 'Vencida';
+ return t.paid>0?'Parcial':'Pendiente';
+}
+const client=id=>db.clients.find(c=>c.id===id)||{name:'Cliente eliminado',phone:'',address:'',email:''};
+const cli=inv=>inv.client||client(inv.clientId);
+const chip=s=>`<span class="chip ${s}">${s==='Parcial'?'Pago parcial':s}</span>`;
+const waPhone=p=>{const d=String(p||'').replace(/\D/g,'');return d.length===8?'53'+d:d};
+
+let filter='Todas',query='',view=['home'];
+function go(...v){view=v;render();scrollTo(0,0)}
+function render(){
+ $('#hname').textContent=db.s.name;
+ $('#hlogo').src=db.s.logo||'icon-192.png';
+ const tab={home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'accounts',settings:'settings'}[view[0]];
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.go===tab));
+ V[view[0]](view[1]);
+}
+const V={};
+
+V.home=()=>{
+ const live=db.invoices.filter(i=>!i.cancelled);
+ const collected=live.reduce((a,i)=>a+calc(i).paid,0);
+ const owed=live.reduce((a,i)=>a+calc(i).due,0);
+ const by=s=>{const l=db.invoices.filter(i=>status(i)===s);return {n:l.length,t:l.reduce((a,i)=>a+(s==='Pagada'||s==='Cancelada'?calc(i).total:calc(i).due),0)}};
+ const card=(label,s,note)=>{const x=by(s);return `<div class="tot"><span>${label}</span><b>${usd(x.t)}</b><small>${x.n} factura${x.n===1?'':'s'}${note}</small></div>`};
+ app.innerHTML=`
+ <button class="gold" id="new" style="width:100%">+ Nueva factura</button>
+ <h3>Resumen</h3>
+ <div class="totals">
+  <div class="tot main"><span>Cobrado</span><b>${usd(collected)}</b><small>incluye pagos parciales</small></div>
+  <div class="tot main"><span>Por cobrar</span><b>${usd(owed)}</b><small>todo lo que falta</small></div>
+  ${card('Pagadas','Pagada','')}
+  ${card('Pendientes','Pendiente',', por cobrar')}
+  ${card('Pago parcial','Parcial',', saldo')}
+  ${card('Vencidas','Vencida',', saldo')}
+  ${card('Canceladas','Cancelada','')}
+ </div>
+ <h3>Facturas</h3>
+ <div class="row">
+  <input id="q" placeholder="Buscar cliente o número" value="${esc(query)}">
+  <select id="f">${['Todas','Pendiente','Parcial','Pagada','Vencida','Cancelada'].map(s=>`<option ${s===filter?'selected':''}>${s}</option>`).join('')}</select>
+ </div>
+ <div id="list"></div>`;
+ const list=()=>{
+  const q=query.toLowerCase();
+  const l=db.invoices.filter(i=>(filter==='Todas'||status(i)===filter)&&(cli(i).name+' '+i.number).toLowerCase().includes(q)).slice().reverse();
+  $('#list').innerHTML=l.map(i=>`<button class="item" data-id="${esc(i.id)}"><div>${esc(cli(i).name)}<small>${esc(i.number)}, ${fdate(i.date)}</small></div><div class="r">${usd(calc(i).total)}<br>${chip(status(i))}</div></button>`).join('')
+   ||`<p class="empty">${db.invoices.length?'Ninguna factura coincide.':'Aún no hay facturas. Toca "Nueva factura" para crear la primera.'}</p>`;
+  $('#list').querySelectorAll('.item').forEach(b=>b.onclick=()=>go('inv',b.dataset.id));
+ };
+ list();
+ $('#q').oninput=e=>{query=e.target.value;list()};
+ $('#f').onchange=e=>{filter=e.target.value;list()};
+ $('#new').onclick=()=>go('edit');
+};
+
+let draft=null;
+V.edit=id=>{
+ const old=db.invoices.find(i=>i.id===id);
+ if(!draft||draft._for!==(id||'new')){
+  draft=old?JSON.parse(JSON.stringify(old)):{date:today(),dueDate:'',clientId:'',items:[{desc:'',qty:'1',price:''}],discount:'',tax:'',ship:'',rate:db.s.rate,note:'',showAccounts:true,payments:[],order:{status:ORDER[0],tracking:'',note:''}};
+  draft._for=id||'new';
+ }
+ const d=draft;
+ const field=(k,label,type='text',extra='')=>`<div><label for="${k}">${label}</label><input id="${k}" data-k="${k}" type="${type}" ${extra} value="${esc(d[k])}"></div>`;
+ const money='inputmode="decimal"';
+ app.innerHTML=`
+ <h2>${old?'Editar '+esc(old.number):'Nueva factura'}</h2>
+ <label for="cl">Cliente</label>
+ <div class="row"><select id="cl" style="flex:3"><option value="">Elegir cliente</option>${db.clients.map(c=>`<option value="${esc(c.id)}" ${c.id===d.clientId?'selected':''}>${esc(c.name)}</option>`).join('')}</select><button id="addc">Nuevo</button></div>
+ <div class="row">${field('date','Fecha','date')}${field('dueDate','Vence (opcional)','date')}</div>
+ <h3>Artículos</h3>
+ <div id="items">${d.items.map((it,n)=>`<div class="line" data-n="${n}">
+  <input data-i="desc" aria-label="Artículo" placeholder="Artículo" value="${esc(it.desc)}">
+  <div class="row" style="margin-top:8px">
+   <input data-i="qty" aria-label="Cantidad" placeholder="Cant." inputmode="decimal" value="${esc(it.qty)}">
+   <input data-i="price" aria-label="Precio unitario en USD" placeholder="Precio USD" inputmode="decimal" value="${esc(it.price)}" style="flex:2">
+   <button class="del" data-rm="${n}" aria-label="Quitar artículo" style="flex:0">✕</button>
+  </div></div>`).join('')}</div>
+ <button id="addi">+ Añadir artículo</button>
+ <h3>Cargos y descuento (USD)</h3>
+ <div class="row">${field('discount','Descuento','text',money)}${field('tax','Taxes','text',money)}${field('ship','Envío local','text',money)}</div>
+ ${field('rate','Tasa de cambio (CUP por 1 USD)','text',money)}
+ <label for="note">Nota para el cliente (opcional)</label><textarea id="note" data-k="note" rows="2">${esc(d.note)}</textarea>
+ <label><input type="checkbox" id="sa" ${d.showAccounts?'checked':''}>Incluir mis datos de pago en la factura</label>
+ <div class="sum" id="sum"></div>
+ <div class="actions"><button id="cancel">Volver</button><button class="pri" id="ok">Guardar factura</button></div>`;
+ const sum=()=>{const t=calc(d);$('#sum').innerHTML=`<div><span>Subtotal</span><span>${usd(t.sub)}</span></div><div><b>Total</b><b>${usd(t.total)}</b></div>${num(d.rate)?`<div><span>En CUP</span><span>${cup(t.total,d.rate)}</span></div>`:''}`};
+ sum();
+ app.querySelectorAll('[data-k]').forEach(e=>e.oninput=()=>{d[e.dataset.k]=e.value;sum()});
+ app.querySelectorAll('[data-i]').forEach(e=>e.oninput=()=>{d.items[e.closest('.line').dataset.n][e.dataset.i]=e.value;sum()});
+ app.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{d.items.splice(+b.dataset.rm,1);if(!d.items.length)d.items.push({desc:'',qty:'1',price:''});render()});
+ $('#addi').onclick=()=>{d.items.push({desc:'',qty:'1',price:''});render()};
+ $('#cl').onchange=e=>d.clientId=e.target.value;
+ $('#sa').onchange=e=>d.showAccounts=e.target.checked;
+ $('#addc').onclick=()=>{backTo=view.slice();go('client')};
+ $('#cancel').onclick=()=>{draft=null;old?go('inv',old.id):go('home')};
+ $('#ok').onclick=()=>{
+  const items=d.items.filter(i=>i.desc.trim()||num(i.price));
+  if(!d.clientId)return toast('Elige un cliente.');
+  if(!items.length)return toast('Añade al menos un artículo con precio.');
+  if(items.some(i=>!i.desc.trim()||!num(i.qty)||!num(i.price)))return toast('Cada artículo necesita nombre, cantidad y precio.');
+  if(!num(d.rate))return toast('Escribe la tasa de cambio de hoy.');
+  const inv={...d,items};delete inv._for;
+  const c=db.clients.find(c=>c.id===d.clientId);
+  if(c)inv.client={name:c.name,phone:c.phone,address:c.address,email:c.email};
+  db.s.rate=d.rate;
+  if(old)db.invoices[db.invoices.indexOf(old)]=inv;
+  else{inv.id=uid();inv.number='F-'+String(db.s.next++).padStart(4,'0');db.invoices.push(inv)}
+  if(save()){draft=null;go('inv',inv.id)}
+ };
+};
+
+function accountLines(){return METHODS.map(m=>({m,info:(db.accounts[m]||'').trim()})).filter(a=>a.info)}
+
+function drawInvoice(inv,logo){
+ const W=1080,P=64,t=calc(inv),c=cli(inv),st=status(inv);
+ const cv=document.createElement('canvas');cv.width=W;
+ const x=cv.getContext('2d');
+ const F=(size,w=400,serif)=>`${w} ${size}px ${serif?'Georgia,serif':'system-ui,Roboto,sans-serif'}`;
+ function paint(){
+  let y=0;
+  const text=(s,px,py,size=30,w=400,color='#111',align='left',serif)=>{x.font=F(size,w,serif);x.fillStyle=color;x.textAlign=align;x.fillText(s,px,py)};
+  const wrap=(s,max,size,w=400)=>{
+   x.font=F(size,w);const out=[];
+   for(const para of String(s).split('\n')){
+    let line='';
+    for(let word of para.split(/\s+/)){
+     const test=line?line+' '+word:word;
+     if(x.measureText(test).width<=max){line=test;continue}
+     if(line)out.push(line);
+     while(x.measureText(word).width>max){let n=word.length-1;while(n>1&&x.measureText(word.slice(0,n)).width>max)n--;out.push(word.slice(0,n));word=word.slice(n)}
+     line=word;
+    }
+    out.push(line);
+   }
+   return out;
+  };
+  const block=(s,px,max,size=28,color='#111',w=400,lh=size*1.4)=>{for(const l of wrap(s,max,size,w)){y+=lh;text(l,px,y,size,w,color)}};
+  const rule=(color='#e6e6e6',h=2)=>{x.fillStyle=color;x.fillRect(P,y,W-P*2,h)};
+  x.fillStyle='#fff';x.fillRect(0,0,W,cv.height);
+  x.fillStyle='#111';x.fillRect(0,0,W,200);
+  x.fillStyle='#b8912f';x.fillRect(0,200,W,8);
+  let tx=P;
+  if(logo){const s=Math.min(128/logo.width,128/logo.height),w=logo.width*s,h=logo.height*s;x.fillStyle='#fff';x.fillRect(P,36,128,128);x.drawImage(logo,P+(128-w)/2,36+(128-h)/2,w,h);tx=P+156}
+  let size=48;x.font=F(size,700,true);while(x.measureText(db.s.name).width>W-tx-300&&size>24){size-=2;x.font=F(size,700,true)}
+  text(db.s.name,tx,102,size,700,'#fff','left',true);
+  if(db.s.phone)text(db.s.phone,tx,146,26,400,'#ddd');
+  text('FACTURA',W-P,92,30,700,'#d9b45a','right');
+  text(inv.number,W-P,132,30,400,'#fff','right');
+  text(fdate(inv.date),W-P,168,24,400,'#ddd','right');
+  y=232;
+  block(c.name,P,620,34,'#111',700);
+  for(const v of [c.phone,c.address,c.email])if(v)block(v,P,620,26,'#555');
+  const label=st==='Parcial'?'PAGO PARCIAL':st.toUpperCase();
+  text(label,W-P,280,28,700,st==='Pagada'?'#216b3a':st==='Vencida'?'#a32d22':'#8a6a12','right');
+  if(inv.dueDate&&st!=='Pagada')text('Vence: '+fdate(inv.dueDate),W-P,320,24,400,'#555','right');
+  y+=40;rule('#111',3);y+=44;
+  text('Artículo',P,y,24,700,'#666');text('Cant.',700,y,24,700,'#666','right');text('Precio',850,y,24,700,'#666','right');text('Importe',W-P,y,24,700,'#666','right');
+  y+=18;rule();
+  for(const it of inv.items){
+   const first=y+42;
+   text(String(num(it.qty)),700,first,28,400,'#111','right');
+   text((cents(it.price)/100).toFixed(2),850,first,28,400,'#111','right');
+   text((Math.round(num(it.qty)*cents(it.price))/100).toFixed(2),W-P,first,28,400,'#111','right');
+   block(it.desc,P,540,28,'#111',400,42);
+   y+=20;rule();
+  }
+  const row=(a,b,size=28,w=400)=>{y+=size*1.6;text(a,560,y,size,w);text(b,W-P,y,size,w,'#111','right')};
+  y+=10;
+  row('Subtotal',usd(t.sub));
+  if(t.disc)row('Descuento','-'+usd(t.disc));
+  row('Taxes',usd(t.tax));
+  row('Envío local',usd(t.ship));
+  y+=26;x.fillStyle='#f6efdc';x.fillRect(528,y,W-P-528+16,122);x.fillStyle='#b8912f';x.fillRect(528,y,8,122);
+  text('TOTAL',560,y+54,30,700);text(usd(t.total),W-P,y+54,40,700,'#111','right');
+  text(cup(t.total,inv.rate),W-P,y+100,30,400,'#444','right');
+  y+=122;
+  if(t.paid&&!inv.cancelled){row('Pagado',usd(t.paid));row('Resta',usd(t.due),30,700);if(t.due){y+=38;text(cup(t.due,inv.rate),W-P,y,26,400,'#444','right')}}
+  y+=44;text('Tasa de cambio: 1 USD = '+num(inv.rate)+' CUP',P,y,24,400,'#666');
+  const acc=inv.showAccounts&&t.due&&!inv.cancelled?accountLines():[];
+  if(acc.length){y+=36;rule('#b8912f',3);y+=20;block('Formas de pago',P,W-P*2,30,'#111',700);for(const a of acc){y+=8;block(a.m,P,W-P*2,26,'#111',700);block(a.info,P,W-P*2,26,'#444')}}
+  if(inv.note){y+=20;block(inv.note,P,W-P*2,26,'#444')}
+  y+=70;text('¡Gracias por tu compra!',W/2,y,32,700,'#8a6a12','center',true);
+  return y+56;
+ }
+ cv.height=6000;const h=Math.ceil(paint());
+ cv.height=h;paint();
+ return cv;
+}
+
+/* PDF de una página que contiene la factura como imagen JPEG */
+function makePdf(cv){
+ const jpg=Uint8Array.from(atob(cv.toDataURL('image/jpeg',.92).split(',')[1]),c=>c.charCodeAt(0));
+ const w=595,h=+(595*cv.height/cv.width).toFixed(2);
+ const enc=new TextEncoder(),parts=[],off=[];let len=0;
+ const push=v=>{const b=typeof v==='string'?enc.encode(v):v;parts.push(b);len+=b.length};
+ const obj=(n,body,stream)=>{off[n]=len;push(`${n} 0 obj\n${body}\n`);if(stream){push('stream\n');push(stream);push('\nendstream\n')}push('endobj\n')};
+ const draw=`q ${w} 0 0 ${h} 0 0 cm /I Do Q`;
+ push('%PDF-1.4\n');
+ obj(1,'<</Type/Catalog/Pages 2 0 R>>');
+ obj(2,'<</Type/Pages/Kids[3 0 R]/Count 1>>');
+ obj(3,`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w} ${h}]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>`);
+ obj(4,`<</Type/XObject/Subtype/Image/Width ${cv.width}/Height ${cv.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${jpg.length}>>`,jpg);
+ obj(5,`<</Length ${draw.length}>>`,draw);
+ const xref=len;
+ push('xref\n0 6\n0000000000 65535 f \n'+[1,2,3,4,5].map(n=>String(off[n]).padStart(10,'0')+' 00000 n \n').join(''));
+ push(`trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`);
+ return new Blob(parts,{type:'application/pdf'});
+}
+
+function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}
+async function share(blob,name,text,title){
+ const file=new File([blob],name,{type:blob.type});
+ if(navigator.canShare&&navigator.canShare({files:[file]})){
+  try{await navigator.share({files:[file],text,title});return}catch(e){if(e.name==='AbortError')return}
+ }
+ download(blob,name);toast('Este navegador no permite compartir. El archivo se guardó en Descargas.');
+}
+
+function message(inv){
+ const t=calc(inv);
+ return db.s.mail.replace(/\{nombre\}/g,cli(inv).name).replace(/\{negocio\}/g,db.s.name).replace(/\{numero\}/g,inv.number).replace(/\{total\}/g,`${usd(t.total)} (${cup(t.total,inv.rate)})`);
+}
+function asText(inv){
+ const t=calc(inv),c=cli(inv);
+ return [`*${db.s.name}*`,`Factura ${inv.number}, ${fdate(inv.date)}`,'',`*Nombre:* ${c.name}`,'*Artículos:*',
+  ...inv.items.map(i=>`• ${num(i.qty)} x ${i.desc}: ${usd(Math.round(num(i.qty)*cents(i.price)))}`),'',
+  `*Subtotal:* ${usd(t.sub)}`,...(t.disc?[`*Descuento:* -${usd(t.disc)}`]:[]),`*Taxes:* ${usd(t.tax)}`,`*Envío local:* ${usd(t.ship)}`,
+  `*Total:* ${usd(t.total)} / ${cup(t.total,inv.rate)}`,...(t.paid?[`*Pagado:* ${usd(t.paid)}`,`*Resta:* ${usd(t.due)}`]:[]),
+  `*Estado:* ${status(inv)==='Parcial'?'Pago parcial':status(inv)}`].join('\n');
+}
+async function copy(s){try{await navigator.clipboard.writeText(s);return true}catch(e){return false}}
+function openWa(phone,text){window.open(`https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`,'_blank','noopener')}
+
+const loadImg=src=>new Promise(r=>{if(!src)return r(null);const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=src});
+
+V.inv=async id=>{
+ const inv=db.invoices.find(i=>i.id===id);
+ if(!inv)return go('home');
+ const logo=await loadImg(db.s.logo);
+ if(view[0]!=='inv'||view[1]!==id)return;
+ const t=calc(inv),c=cli(inv),st=status(inv);
+ const o=inv.order||(inv.order={status:ORDER[0],tracking:'',note:''});
+ const cv=drawInvoice(inv,logo);
+ const png=await new Promise(r=>cv.toBlob(r,'image/png'));
+ if(view[0]!=='inv'||view[1]!==id)return;
+ const pdf=makePdf(cv),base=`Factura ${inv.number}`;
+ app.innerHTML=`
+ <div class="row" style="align-items:center"><h2 style="margin:0">${esc(inv.number)}</h2><div style="text-align:right">${chip(st)}</div></div>
+ <p>${esc(c.name)}: ${usd(t.total)}${t.paid&&t.due?`, resta ${usd(t.due)}`:''}</p>
+ <h3>Enviar y guardar</h3>
+ <div class="actions">
+  <button class="gold wide" id="spdf">Compartir PDF (WhatsApp, grupo…)</button>
+  <button class="wide" id="simg">Compartir imagen</button>
+  <button id="dpdf">Guardar PDF</button><button id="dimg">Guardar imagen</button>
+  <button id="mail">Enviar por correo</button><button id="wat">Texto por WhatsApp</button>
+ </div>
+ <h3>Cobro</h3>
+ ${(inv.payments||[]).map((p,n)=>`<div class="item"><div>${esc(p.method)}<small>${fdate(p.date)}${p.cur==='CUP'?`, ${Math.round(p.amount).toLocaleString('en-US')} CUP`:''}</small></div><div class="r">${usd(p.usdCents)} <button class="del" data-rmp="${n}" aria-label="Quitar pago">✕</button></div></div>`).join('')}
+ ${!inv.cancelled&&t.due?`
+  <label for="pm">Método</label><select id="pm">${METHODS.map(m=>`<option>${m}</option>`).join('')}</select>
+  <label for="pa" id="pal">Monto en USD</label><input id="pa" inputmode="decimal">
+  <div class="actions"><button id="addp">Registrar pago parcial</button><button class="pri" id="full">Marcar como pagada</button></div>`:''}
+ <h3>Pedido</h3>
+ <label for="os">¿Dónde está?</label><select id="os">${ORDER.map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
+ <label for="ot">Número de rastreo (opcional)</label><input id="ot" value="${esc(o.tracking)}">
+ <label for="on">Detalle para el cliente (opcional)</label><input id="on" value="${esc(o.note)}">
+ <div class="actions"><button class="wide" id="owa">Enviar estado del pedido al cliente</button></div>
+ <h3>Vista previa</h3>
+ <img id="preview" alt="Factura ${esc(inv.number)}">
+ <div class="actions"><button id="edit">Editar</button><button id="void">${inv.cancelled?'Reactivar':'Cancelar factura'}</button><button class="del wide" id="rm">Eliminar factura</button></div>`;
+ $('#preview').src=cv.toDataURL('image/png');
+ $('#spdf').onclick=()=>share(pdf,base+'.pdf','',base);
+ $('#simg').onclick=()=>share(png,base+'.png','',base);
+ $('#dpdf').onclick=()=>{download(pdf,base+'.pdf');toast('PDF guardado en Descargas.')};
+ $('#dimg').onclick=()=>{download(png,base+'.png');toast('Imagen guardada en Descargas.')};
+ $('#mail').onclick=async()=>{
+  const copied=c.email&&await copy(c.email);
+  toast(copied?`Correo copiado: ${c.email}. Elige Gmail y pégalo en "Para".`:c.email?`Elige Gmail y escribe: ${c.email}`:'Este cliente no tiene correo guardado.');
+  share(pdf,base+'.pdf',message(inv),`${base}, ${db.s.name}`);
+ };
+ $('#wat').onclick=()=>openWa(c.phone,asText(inv));
+ const pay=(cents_,method,amount,cur)=>{inv.payments=inv.payments||[];inv.payments.push({usdCents:cents_,method,amount,cur,date:today()});save();render()};
+ if($('#pm')){
+  const isCup=()=>$('#pm').value.includes('CUP');
+  $('#pm').onchange=()=>$('#pal').textContent=`Monto en ${isCup()?'CUP':'USD'}`;
+  $('#addp').onclick=()=>{
+   const a=num($('#pa').value);if(!a)return toast('Escribe el monto recibido.');
+   let c_=isCup()?Math.round(a/num(inv.rate)*100):Math.round(a*100);
+   const due=calc(inv).due;
+   /* el redondeo de CUP no debe dejar saldos de centavos */
+   if(isCup()&&Math.abs(due-c_)<=Math.ceil(100/num(inv.rate)))c_=due;
+   if(c_>due)return toast('El monto supera lo que falta por pagar.');
+   if(!c_)return toast('El monto es demasiado pequeño.');
+   pay(c_,$('#pm').value,a,isCup()?'CUP':'USD');
+  };
+  $('#full').onclick=()=>{const due=calc(inv).due;pay(due,$('#pm').value,isCup()?due/100*num(inv.rate):due/100,isCup()?'CUP':'USD')};
+ }
+ app.querySelectorAll('[data-rmp]').forEach(b=>b.onclick=()=>sure(b,()=>{inv.payments.splice(+b.dataset.rmp,1);save();render()}));
+ $('#os').onchange=e=>{o.status=e.target.value;save()};
+ $('#ot').oninput=e=>{o.tracking=e.target.value;save()};
+ $('#on').oninput=e=>{o.note=e.target.value;save()};
+ $('#owa').onclick=()=>openWa(c.phone,[`Hola ${c.name}, este es el estado de tu pedido (factura ${inv.number}) en ${db.s.name}:`,'',`*Estado:* ${o.status}`,...(o.tracking?[`*Rastreo:* ${o.tracking}`]:[]),...(o.note?[o.note]:[]),'','¡Gracias por tu confianza!'].join('\n'));
+ $('#edit').onclick=()=>{draft=null;go('edit',inv.id)};
+ $('#void').onclick=e=>sure(e.target,()=>{inv.cancelled=!inv.cancelled;save();render()});
+ $('#rm').onclick=e=>sure(e.target,()=>{db.invoices.splice(db.invoices.indexOf(inv),1);save();go('home')});
+};
+function sure(btn,fn){if(btn.dataset.sure)return fn();const t=btn.textContent;btn.dataset.sure=1;btn.textContent='¿Seguro?';setTimeout(()=>{delete btn.dataset.sure;btn.textContent=t},3000)}
+
+V.clients=()=>{
+ app.innerHTML=`<button class="gold" id="new" style="width:100%">+ Nuevo cliente</button><h3>Clientes</h3>`+
+  (db.clients.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(c=>{
+   const owed=db.invoices.filter(i=>i.clientId===c.id&&!i.cancelled).reduce((a,i)=>a+calc(i).due,0);
+   return `<button class="item" data-id="${esc(c.id)}"><div>${esc(c.name)}<small>${esc(c.phone)}</small></div><div class="r">${owed?'Debe '+usd(owed):''}</div></button>`}).join('')||'<p class="empty">Aún no hay clientes.</p>');
+ $('#new').onclick=()=>{backTo=['clients'];go('client')};
+ app.querySelectorAll('.item').forEach(b=>b.onclick=()=>{backTo=['clients'];go('client',b.dataset.id)});
+};
+let backTo=['clients'];
+V.client=id=>{
+ const c=db.clients.find(c=>c.id===id)||{name:'',phone:'',address:'',email:''};
+ app.innerHTML=`<h2>${id?'Ficha del cliente':'Nuevo cliente'}</h2>
+ <label for="n">Nombre</label><input id="n" value="${esc(c.name)}">
+ <label for="p">Teléfono</label><input id="p" type="tel" value="${esc(c.phone)}">
+ <label for="a">Dirección</label><textarea id="a" rows="2">${esc(c.address)}</textarea>
+ <label for="e">Correo electrónico</label><input id="e" type="email" value="${esc(c.email)}">
+ <div class="actions"><button id="back">Volver</button><button class="pri" id="ok">Guardar cliente</button>${id?'<button class="del wide" id="rm">Eliminar cliente</button>':''}</div>`;
+ $('#back').onclick=()=>go(...backTo);
+ $('#ok').onclick=()=>{
+  const data={id:id||uid(),name:$('#n').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim()};
+  if(!data.name)return toast('Escribe el nombre.');
+  const i=db.clients.findIndex(x=>x.id===data.id);
+  i<0?db.clients.push(data):db.clients[i]=data;
+  if(save()){if(backTo[0]==='edit'&&draft)draft.clientId=data.id;go(...backTo)}
+ };
+ if(id)$('#rm').onclick=e=>sure(e.target,()=>{db.clients=db.clients.filter(x=>x.id!==id);save();go('clients')});
+};
+
+V.accounts=()=>{
+ const hint={'Efectivo USD':'Ej.: Pago al entregar el pedido','Efectivo CUP':'Ej.: Pago al entregar el pedido','Zelle':'Nombre y correo o teléfono de Zelle','Transferencia CUP (Transfermóvil)':'Número de tarjeta, titular y teléfono a confirmar'};
+ app.innerHTML=`<h2>Cuentas de pago</h2><p>Lo que escribas aquí aparece en las facturas con saldo pendiente. Deja vacío lo que no quieras mostrar.</p>`+
+  METHODS.map((m,n)=>`<label for="m${n}">${m}</label><textarea id="m${n}" rows="3" placeholder="${hint[m]}">${esc(db.accounts[m])}</textarea>`).join('')+
+  `<div class="actions"><button class="pri wide" id="ok">Guardar cuentas</button></div>`;
+ $('#ok').onclick=()=>{METHODS.forEach((m,n)=>db.accounts[m]=$('#m'+n).value.trim());if(save())toast('Cuentas guardadas.')};
+};
+
+V.settings=()=>{
+ const s=db.s;
+ app.innerHTML=`<h2>Ajustes</h2>
+ <label for="n">Nombre del negocio</label><input id="n" value="${esc(s.name)}">
+ <label for="p">Teléfono del negocio</label><input id="p" type="tel" value="${esc(s.phone)}">
+ <label for="lg">Logo</label><input id="lg" type="file" accept="image/*">
+ <label for="m">Mensaje del correo. Se rellenan solos {nombre}, {negocio}, {numero} y {total}</label><textarea id="m" rows="9">${esc(s.mail)}</textarea>
+ <div class="actions"><button class="pri wide" id="ok">Guardar ajustes</button></div>
+ <h3>Copia de seguridad</h3>
+ <p>Tus datos viven solo en este teléfono. Haz una copia cada semana y envíatela por WhatsApp.</p>
+ <div class="actions"><button id="exp">Compartir copia</button><button id="dl">Guardar copia</button></div>
+ <label for="imp">Restaurar una copia (reemplaza los datos actuales)</label><input id="imp" type="file" accept=".json,.txt,application/json,text/plain">
+ <div class="actions"><button class="del wide" id="restore" hidden>Reemplazar mis datos con esta copia</button></div>`;
+ $('#ok').onclick=()=>{s.name=$('#n').value.trim()||DEF.name;s.phone=$('#p').value.trim();s.mail=$('#m').value;if(save()){render();toast('Ajustes guardados.')}};
+ $('#lg').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const url=URL.createObjectURL(f),img=await loadImg(url);URL.revokeObjectURL(url);
+  if(!img)return toast('No se pudo leer esa imagen.');
+  const k=Math.min(1,320/Math.max(img.width,img.height)),cv=document.createElement('canvas');
+  cv.width=Math.round(img.width*k);cv.height=Math.round(img.height*k);cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+  const old=s.logo;s.logo=cv.toDataURL('image/png');
+  if(save()){$('#hlogo').src=s.logo;toast('Logo guardado.')}else s.logo=old;
+ };
+ const stamp=()=>`copia-scandell-${today()}`;
+ /* .txt porque Android no permite compartir archivos .json */
+ $('#exp').onclick=()=>share(new Blob([JSON.stringify(db)],{type:'text/plain'}),stamp()+'.txt','','Copia de seguridad');
+ $('#dl').onclick=()=>{download(new Blob([JSON.stringify(db)],{type:'application/json'}),stamp()+'.json');toast('Copia guardada en Descargas.')};
+ $('#imp').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+   const d=JSON.parse(await f.text());
+   if(!d.s||!Array.isArray(d.clients)||!Array.isArray(d.invoices)||!d.invoices.every(i=>i&&Array.isArray(i.items)))throw 0;
+   if(d.s.logo&&!String(d.s.logo).startsWith('data:image/'))d.s.logo='';
+   const b=$('#restore');b.hidden=false;
+   b.onclick=()=>{db={...blank(),...d,s:{...DEF,...d.s}};if(save()){go('home');toast('Copia restaurada.')}};
+  }catch(err){toast('Ese archivo no es una copia válida.')}
+ };
+};
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{draft=null;go(b.dataset.go)});
+render();
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
