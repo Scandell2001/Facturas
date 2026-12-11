@@ -163,9 +163,15 @@ const STORES=['Amazon','Shein','Temu'];
 const STORE_DEF={feeAmazon:'6.99',feeShein:'2.99',feeTemu:'2.99',minAmazon:'',minShein:'29',minTemu:'20'};
 const RATES={air:'6.00',sea:'3.50',airCost:'2.60',seaCost:'1.79',vipAir:'',vipSea:''};
 const DEF={name:"Scandell's Store",phone:'',logo:'',rate:'',next:1,nextShip:1,deliveryCup:'',withdrawPct:'20',rateNote:'Tasa válida por 24 horas.',transferNote:'Las transferencias tienen un cargo adicional del 10 %.',...RATES,...STORE_DEF};
-const blank=()=>({s:{...DEF},clients:[],invoices:[],accounts:{},expenses:[],lots:[],buys:[],moves:[],credits:[]});
+const blank=()=>({s:{...DEF},clients:[],invoices:[],accounts:{},expenses:[],lots:[],buys:[],moves:[],credits:[],fund:[]});
 /* adapta datos guardados con versiones anteriores */
 function upgrade(){
+ /* el saldo a favor antiguo pasa al Fondo en USD */
+ if(db.credits&&db.credits.length){
+  db.fund=(db.fund||[]).concat(db.credits.map(c=>({id:c.id,clientId:c.clientId,cur:'USD',amount:c.usdCents/100,kind:c.usdCents>0?'sobrante':c.invoiceId?'uso':'devolucion',payId:c.payId,invoiceId:c.invoiceId,date:c.date})));
+  db.credits=[];
+ }
+ if(!db.fund)db.fund=[];
  for(const i of db.invoices){
   i.kind=i.kind||'pedido';
   if(i.kind==='pedido'&&i.taxManual===undefined)i.taxManual=true;
@@ -234,7 +240,14 @@ function calc(inv){
 }
 const has=v=>v!==undefined&&String(v).trim()!=='';
 /* saldo a favor: dinero del cliente que aún no se ha usado */
-const creditOf=id=>db.credits.filter(c=>c.clientId===id).reduce((a,c)=>a+c.usdCents,0);
+const FUND_KIND={deposito:'Depósito al fondo',sobrante:'Sobrante de un pago',uso:'Aplicado a una factura',devolucion:'Devolución del fondo',ajuste:'Ajuste'};
+/* el fondo conserva la moneda en que se depositó */
+const fundBal=id=>{const r={USD:0,CUP:0};for(const f of db.fund)if(f.clientId===id)r[f.cur]+=f.amount;r.USD=Math.round(r.USD*100)/100;r.CUP=Math.round(r.CUP*100)/100;return r};
+const hasFund=id=>{const b=fundBal(id);return b.USD>0||b.CUP>0};
+const fundText=b=>[b.USD>0&&usd(Math.round(b.USD*100)),b.CUP>0&&cupText(b.CUP)].filter(Boolean).join(' + ')||'0.00 USD';
+const fundAmt=(cur,a)=>cur==='CUP'?cupText(Math.abs(a)):usd(Math.round(Math.abs(a)*100));
+const dayRate=()=>num(db.s.dayRate)||num(db.s.rate);
+const fundValue=id=>{const b=fundBal(id),r=dayRate();return b.USD+(r?b.CUP/r:0)};
 const lineSum=l=>l.reduce((a,i)=>a+Math.round(num(i.qty)*cents(i.price)),0);
 const storesOf=o=>[...new Set(o.items.map(i=>i.store).filter(Boolean))];
 /* reparte lo pagado en una compra según lo que lleva cada pedido de esa tienda */
@@ -802,7 +815,10 @@ function drawInvoice(inv,logo){
   y=tt+160+26;
 
   if(t.paid&&!inv.cancelled)card('paid',top=>{
-   y=top+10;row('Pagado',usd(t.paid));row('Resta',usd(t.due),32,700);
+   y=top+10;row('Pagado',usd(t.paid));
+   const fi=((inv.payments||[]).find(x=>x.fundInfo)||{}).fundInfo;
+   if(fi){row('Fondo antes',fi.before);row('Fondo aplicado',fi.applied);row('Fondo restante',fi.after)}
+   row('Resta',usd(t.due),32,700);
    if(t.due){y+=40;text(cupText(dueCup(inv)),R,y,26,400,'#66646b','right')}
    y+=28;
   });
@@ -887,7 +903,7 @@ function drawSummary(c,logo){
   text(usd(d.due),R,top+78,52,700,'#e6c875','right');
   text(cupText(d.cup),R,top+122,28,400,'#d6d3dc','right');
   y=top+176;
-  if(creditOf(c.id)>0){card('credit',()=>block('Tienes un saldo a favor de '+usd(creditOf(c.id)),28,'#216b3a',700))}
+  if(hasFund(c.id)){card('credit',()=>block('Tu fondo: '+fundText(fundBal(c.id)),28,'#216b3a',700))}
   const acc=d.due?accountLines():[];
   if(acc.length)card('acc',()=>{block('Formas de pago',30,'#7d6420',700);for(const a of acc){y+=10;block(a.m,26,'#16151a',700);block(a.info,26,'#55535a')}},'rgba(255,249,230,.95)');
   y+=40;let ts=34;x.font=font(ts,700,true);while(x.measureText(thanks(c.name)).width>R-L&&ts>20)x.font=font(--ts,700,true);
@@ -1002,11 +1018,12 @@ V.inv=async id=>{
  <h3>Cobro</h3>
  ${(inv.payments||[]).map((p,n)=>`<div class="item"><div>${esc(p.method)}<small>${fdate(p.date)}${p.cur==='CUP'?`, ${Math.round(p.amount).toLocaleString('en-US')} CUP${p.rate?' a '+num(p.rate):''}`:''}${p.got?`, recibido ${amountText(walletOf(p.method),p.got)}`:''}${p.tip?`, propina ${usd(p.tip)}`:''}</small></div><div class="r">${usd(p.usdCents)} <button class="del" data-rmp="${n}" aria-label="Quitar pago">✕</button></div></div>`).join('')}
  ${!inv.cancelled&&t.due?`
-  <label for="pm">Método</label><select id="pm">${METHODS.map(m=>`<option>${m}</option>`).join('')}</select>
-  <label for="pa" id="pal">Monto en USD</label><input id="pa" inputmode="decimal">
-  <div id="prbox" hidden><label for="pr">Tasa de este pago (CUP por 1 USD)</label><input id="pr" inputmode="decimal" value="${esc(inv.rate)}"></div>
+  <div id="prows"></div>
+  <button class="wide" id="padd">+ Añadir otra forma de pago</button>
+  <div id="prbox" hidden><label for="pr">Tasa de este cobro (CUP por 1 USD)</label><input id="pr" inputmode="decimal" value="${esc(inv.rate)}"></div>
+  <p class="eq" id="pt"></p>
   <div id="over"></div>
-  <div class="actions"><button id="addp">Registrar pago parcial</button><button class="pri" id="full">Marcar como pagada</button>${creditOf(inv.clientId)>0?`<button class="gold wide" id="usec">Usar saldo a favor (${usd(creditOf(inv.clientId))})</button>`:''}</div>`:''}
+  <div class="actions"><button id="addp">Registrar pago parcial</button><button class="pri" id="full">Marcar como pagada</button>${hasFund(inv.clientId)?`<button class="gold wide" id="usec">Aplicar Fondo (${fundText(fundBal(inv.clientId))})</button>`:''}</div><div id="fapp"></div>`:''}
  <h3>Tu ganancia (privado)</h3>
  ${isShip(inv)?'':storeCost(inv).shared?`<p>Tu parte en las compras en tienda: ${usd(storeCost(inv).cents)}</p>`:`<label for="cs">Lo que te cobró la tienda (USD)</label><input id="cs" inputmode="decimal" value="${esc(inv.costStore)}">`}
  <p class="note" id="gain"></p>
@@ -1035,36 +1052,64 @@ V.inv=async id=>{
   render();
   return p;
  };
- if($('#pm')){
-  const isCup=()=>$('#pm').value.includes('CUP');
-  const rateNow=()=>num($('#pr').value);
-  $('#pm').onchange=()=>{$('#pal').textContent=`Monto en ${isCup()?'CUP':'USD'}`;$('#prbox').hidden=!isCup();$('#over').innerHTML=''};
-  $('#pa').oninput=$('#pr').oninput=()=>$('#over').innerHTML='';
+ if($('#prows')){
+  let rows=[{m:'Efectivo USD',a:''}];
+  const isCupM=m=>m.includes('CUP'),rateNow=()=>num($('#pr').value);
+  const amt=r=>isCupM(r.m)?cupNum(r.a):num(r.a);
   /* lo que falta, en la moneda del cobro */
-  const dueNow=()=>{const due=calc(inv).due;return !isCup()?due/100:rateNow()===num(inv.rate)?dueCup(inv):due/100*rateNow()};
-  const typed=()=>isCup()?cupNum($('#pa').value):num($('#pa').value);
-  const register=full=>{
-   if(isCup()&&!rateNow())return toast('Escribe la tasa de este pago.');
-   const due=calc(inv).due,method=$('#pm').value,cur=isCup()?'CUP':'USD',rate=isCup()?rateNow():undefined;
-   const a=typed();
-   if(!a)return full?pay(due,method,dueNow(),cur,rate):toast('Escribe el monto recibido.');
-   let c_=Math.round(a/(isCup()?rate:1)*100);
-   /* el redondeo de CUP no debe dejar saldos de centavos */
-   if(isCup()&&Math.abs(due-c_)<=Math.ceil(100/rate))c_=due;
-   if(c_>due)return overpaid(a,c_-due);
-   if(!c_)return toast('El monto es demasiado pequeño.');
-   if(full&&c_<due)return toast('Ese monto no cubre el total. Usa "Registrar pago parcial".');
-   pay(c_,method,a,cur,rate);
+  const dueNow=cup=>{const due=calc(inv).due;return !cup?due/100:rateNow()===num(inv.rate)?dueCup(inv):due/100*rateNow()};
+  const total=()=>{
+   const used=rows.filter(r=>amt(r)>0),rate=rateNow();
+   const cents_=used.reduce((a,r)=>a+(isCupM(r.m)?(rate?Math.round(amt(r)/rate*100):0):Math.round(amt(r)*100)),0);
+   $('#pt').textContent=used.length>1||used.some(r=>isCupM(r.m))?`Recibido ≈ ${usd(cents_)}. Falta ${usd(Math.max(0,calc(inv).due-cents_))}.`:'';
   };
-  const overpaid=(received,extra)=>{
-   const due=calc(inv).due,method=$('#pm').value,cur=isCup()?'CUP':'USD',rate=isCup()?rateNow():undefined,mine=walletOf(method);
-   const applied=dueNow(),left=Math.round((received-applied)*100)/100;
-   const done=more=>pay(due,method,applied,cur,rate,{got:received,...more});
+  const draw=()=>{
+   $('#prows').innerHTML=rows.map((r,n)=>`<div class="row" style="align-items:end"><div><label for="pm${n||''}">Método</label><select id="pm${n||''}" data-n="${n}">${METHODS.map(m=>`<option ${m===r.m?'selected':''}>${m}</option>`).join('')}</select></div><div><label for="pa${n||''}">Monto en ${isCupM(r.m)?'CUP':'USD'}</label><input id="pa${n||''}" data-a="${n}" inputmode="decimal" value="${esc(r.a)}"></div>${rows.length>1?`<button class="del" style="flex:0 0 46px;margin:0" data-x="${n}" aria-label="Quitar esta línea">✕</button>`:''}</div>`).join('');
+   $('#prbox').hidden=!rows.some(r=>isCupM(r.m));
+   $('#prows').querySelectorAll('[data-n]').forEach(e=>e.onchange=()=>{rows[+e.dataset.n].m=e.value;$('#over').innerHTML='';draw()});
+   $('#prows').querySelectorAll('[data-a]').forEach(e=>e.oninput=()=>{rows[+e.dataset.a].a=e.value;$('#over').innerHTML='';total()});
+   $('#prows').querySelectorAll('[data-x]').forEach(e=>e.onclick=()=>{rows.splice(+e.dataset.x,1);draw()});
+   total();
+  };
+  draw();
+  $('#padd').onclick=()=>{rows.push({m:rows.some(r=>isCupM(r.m))?'Efectivo USD':'Efectivo CUP',a:''});draw()};
+  $('#pr').oninput=()=>{$('#over').innerHTML='';total()};
+  const mk=(l,extra={})=>({id:uid(),usdCents:l.c,method:l.m,amount:l.a,cur:l.cur,rate:l.cur==='CUP'?rateNow():undefined,date:today(),...extra});
+  const payAll=list=>{
+   inv.payments=inv.payments||[];
+   inv.payments.push(...list);save();
+   app.querySelectorAll('button').forEach(b=>b.disabled=true);
+   render();
+  };
+  const register=full=>{
+   const due=calc(inv).due,rate=rateNow();
+   const used=rows.filter(r=>amt(r)>0).map(r=>({m:r.m,a:amt(r),cur:isCupM(r.m)?'CUP':'USD'}));
+   if((used.length?used.some(l=>l.cur==='CUP'):isCupM(rows[0].m))&&!rate)return toast('Escribe la tasa de este cobro.');
+   if(!used.length){
+    if(!full)return toast('Escribe el monto recibido.');
+    const m=rows[0].m,cup=isCupM(m);
+    return pay(due,m,dueNow(cup),cup?'CUP':'USD',cup?rate:undefined);
+   }
+   used.forEach(l=>l.c=Math.round(l.a/(l.cur==='CUP'?rate:1)*100));
+   let sum=used.reduce((a,l)=>a+l.c,0);
+   /* el redondeo de CUP no debe dejar saldos de centavos */
+   const lastCup=[...used].reverse().find(l=>l.cur==='CUP');
+   if(lastCup&&Math.abs(due-sum)<=Math.ceil(100/rate)){lastCup.c+=due-sum;sum=due}
+   if(used.some(l=>l.c<=0))return toast('Un monto es demasiado pequeño.');
+   if(sum>due)return overpaid(used,sum-due);
+   if(full&&sum<due)return toast('Ese monto no cubre el total. Usa "Registrar pago parcial".');
+   payAll(used.map(l=>mk(l)));
+  };
+  const overpaid=(used,extra)=>{
+   const last=used[used.length-1],rate=rateNow(),mine=walletOf(last.m);
+   const left=last.cur==='CUP'?Math.round(extra/100*rate*100)/100:extra/100;
+   if(last.c<=extra)return toast('Lo que sobra es más que la última línea. Revisa los montos.');
+   const done=more=>payAll(used.map((l,n)=>n===used.length-1?mk({...l,c:l.c-extra,a:Math.round((l.a-left)*100)/100},{got:l.a,...more}):mk(l)));
    $('#over').innerHTML=`<div class="line"><b>Sobran ${amountText(mine,left)}. ¿Qué haces con ellos?</b>
     <label for="vw">Si das vuelto, sale de</label><select id="vw">${walletOptions(mine)}</select>
     <div id="vrbox" hidden><label for="vr">Tasa del vuelto (CUP por 1 USD)</label><input id="vr" inputmode="decimal" value="${esc(rate||inv.rate)}"></div>
     <p class="eq" id="vt"></p>
-    <div class="actions"><button class="pri wide" id="o1">Le di el vuelto</button><button class="wide" id="o2">Dejarlo a su favor</button><button class="wide" id="o3">Es propina (ganancia mía)</button></div></div>`;
+    <div class="actions"><button class="pri wide" id="o1">Le di el vuelto</button><button class="wide" id="o2">Dejarlo en su fondo</button><button class="wide" id="o3">Es propina (ganancia mía)</button></div></div>`;
    const change=()=>{
     const w=$('#vw').value,r=num($('#vr').value);
     if(inCup(w)===inCup(mine))return left;
@@ -1081,7 +1126,7 @@ V.inv=async id=>{
    };
    $('#o2').onclick=()=>{
     const id=uid();
-    db.credits.push({id:uid(),payId:id,invoiceId:inv.id,clientId:inv.clientId,usdCents:extra,date:today()});
+    db.fund.push({id:uid(),payId:id,invoiceId:inv.id,clientId:inv.clientId,cur:inCup(mine)?'CUP':'USD',amount:left,kind:'sobrante',date:today(),note:inv.number});
     done({id});
    };
    $('#o3').onclick=()=>done({tip:extra});
@@ -1090,24 +1135,49 @@ V.inv=async id=>{
   $('#addp').onclick=()=>register(false);
   $('#full').onclick=()=>register(true);
   if($('#usec'))$('#usec').onclick=()=>{
-   const use=Math.min(creditOf(inv.clientId),calc(inv).due),id=uid();
-   db.credits.push({id:uid(),payId:id,invoiceId:inv.id,clientId:inv.clientId,usdCents:-use,date:today()});
-   pay(use,'Saldo a favor',use/100,'USD',undefined,{id});
+   const b=fundBal(inv.clientId),due=calc(inv).due,rate=num(inv.rate);
+   const u0=Math.min(b.USD,due/100),rest=due-Math.round(u0*100);
+   const c0=b.CUP>0&&rate&&rest>0?Math.min(b.CUP,Math.ceil(rest/100*rate)):0;
+   $('#fapp').innerHTML=`<div class="line"><b>Aplicar Fondo</b><p class="eq">Fondo: ${fundText(b)}</p>
+    ${b.USD>0?`<label for="fu">USD a aplicar</label><input id="fu" inputmode="decimal" value="${u0>0?u0:''}">`:''}
+    ${b.CUP>0?`<label for="fc">CUP a aplicar</label><input id="fc" inputmode="decimal" value="${c0||''}"><label for="fr">Tasa (CUP por 1 USD)</label><input id="fr" inputmode="decimal" value="${esc(inv.rate)}">`:''}
+    <div class="actions"><button id="fcancel">Cancelar</button><button class="pri" id="fok">Aplicar</button></div></div>`;
+   $('#fcancel').onclick=()=>$('#fapp').innerHTML='';
+   $('#fok').onclick=()=>{
+    const u=$('#fu')?num($('#fu').value):0,c=$('#fc')?cupNum($('#fc').value):0,r=$('#fr')?num($('#fr').value):0;
+    if(u>b.USD+1e-9||c>b.CUP+1e-9)return toast('Eso es más de lo que hay en el fondo.');
+    if(c&&!r)return toast('Escribe la tasa.');
+    if(!u&&!c)return toast('Escribe cuánto aplicar.');
+    const uc=Math.round(u*100);let cc=c?Math.round(c/r*100):0;
+    if(c&&Math.abs(due-(uc+cc))<=Math.ceil(100/r))cc=due-uc;
+    if(uc+cc>due)return toast('Eso es más de lo que falta por pagar.');
+    const id=uid(),after={USD:Math.round((b.USD-u)*100)/100,CUP:Math.round((b.CUP-c)*100)/100};
+    const info={before:fundText(b),applied:[u>0&&usd(uc),c>0&&cupText(c)].filter(Boolean).join(' + '),after:fundText(after)};
+    inv.payments=inv.payments||[];
+    if(uc)inv.payments.push({id:uc&&!cc?id:uid(),usdCents:uc,method:'Fondo (USD)',amount:u,cur:'USD',date:today(),fundInfo:info});
+    if(cc)inv.payments.push({id,usdCents:cc,method:'Fondo (CUP)',amount:c,cur:'CUP',rate:r,date:today(),fundInfo:info});
+    const ids=inv.payments.slice(-(uc&&cc?2:1)).map(x=>x.id);
+    if(u>0)db.fund.push({id:uid(),clientId:inv.clientId,cur:'USD',amount:-u,kind:'uso',payId:ids[0],invoiceId:inv.id,date:today(),note:inv.number});
+    if(c>0)db.fund.push({id:uid(),clientId:inv.clientId,cur:'CUP',amount:-c,kind:'uso',payId:ids[ids.length-1],invoiceId:inv.id,date:today(),note:inv.number});
+    save();
+    app.querySelectorAll('button').forEach(b=>b.disabled=true);
+    render();
+   };
   };
  }
  /* quitar un cobro deshace también su vuelto o su saldo */
  const spent=pays=>{
-  const given=db.credits.filter(c=>c.usdCents>0&&pays.some(p=>p.id===c.payId)).reduce((a,c)=>a+c.usdCents,0);
-  return given>creditOf(inv.clientId);
+  const bal=fundBal(inv.clientId);
+  return ['USD','CUP'].some(cur=>db.fund.filter(f=>f.amount>0&&f.cur===cur&&pays.some(p=>p.id===f.payId)).reduce((a,f)=>a+f.amount,0)>bal[cur]+1e-9);
  };
  const unlink=pays=>{
   const ids=pays.map(p=>p.id).filter(Boolean);
   db.moves=db.moves.filter(m=>!ids.includes(m.payId));
-  db.credits=db.credits.filter(c=>!ids.includes(c.payId));
+  db.fund=db.fund.filter(f=>!ids.includes(f.payId));
  };
  app.querySelectorAll('[data-rmp]').forEach(b=>b.onclick=()=>{
   const one=inv.payments[+b.dataset.rmp];
-  if(spent([one]))return toast('Ese saldo a favor ya se usó. Quita primero el cobro donde se usó.');
+  if(spent([one]))return toast('Ese dinero del fondo ya se usó. Quita primero el cobro donde se usó.');
   sure(b,()=>{unlink([one]);inv.payments.splice(+b.dataset.rmp,1);save();render()});
  });
  const gain=()=>{const g=money(inv);$('#gain').textContent=inv.cancelled?'Factura cancelada: no cuenta.':!g.known?(storeCost(inv).missing.length?`Falta registrar la compra en ${storeCost(inv).missing.join(' y ')}.`:'Escribe lo que te cobró la tienda para calcular la ganancia.'):`${g.real?'Ganancia real':'Ganancia estimada (se vuelve real al cobrar todo)'}: ${signed(g.profit)}`};
@@ -1131,7 +1201,7 @@ V.inv=async id=>{
  };
  $('#rm').onclick=e=>{
   if(!isShip(inv)&&db.invoices.some(i=>i.orderId===inv.id))return toast('Primero elimina su factura de envío.');
-  if(spent(inv.payments||[]))return toast('Dejó saldo a favor que ya se usó. Quita primero ese otro cobro.');
+  if(spent(inv.payments||[]))return toast('Dejó dinero en el fondo que ya se usó. Quita primero ese otro cobro.');
   sure(e.target,()=>{unlink(inv.payments||[]);db.invoices.splice(db.invoices.indexOf(inv),1);save();back()});
  };
 };
@@ -1146,17 +1216,17 @@ const purchases=id=>{
 };
 const times=n=>`${n} compra${n===1?'':'s'}`;
 let clientSort='compras',clientFilter='todos';
-const FILTERS=[['todos','Todos',()=>true],['vip','VIP',(c)=>c.c.vip],['normal','Normales',(c)=>!c.c.vip],['deuda','Con deuda',(c)=>c.p.due>0],['aldia','Al día',(c)=>c.p.n>0&&!c.p.due],['fondo','Con fondo',(c)=>creditOf(c.c.id)>0],['sin','Sin compras',(c)=>!c.p.n],['inactivo','Inactivos (60 días)',(c)=>c.p.n>0&&days(c.p.last,today())>60]];
+const FILTERS=[['todos','Todos',()=>true],['vip','VIP',(c)=>c.c.vip],['normal','Normales',(c)=>!c.c.vip],['deuda','Con deuda',(c)=>c.p.due>0],['aldia','Al día',(c)=>c.p.n>0&&!c.p.due],['fondo','Con fondo',(c)=>hasFund(c.c.id)],['sin','Sin compras',(c)=>!c.p.n],['inactivo','Inactivos (60 días)',(c)=>c.p.n>0&&days(c.p.last,today())>60]];
 V.clients=()=>{
  const all=db.clients.map(c=>({c,p:purchases(c.id)}));
  const rows=all.filter(FILTERS.find(f=>f[0]===clientFilter)[2]);
- const by={compras:(a,b)=>b.p.n-a.p.n||b.p.total-a.p.total,deuda:(a,b)=>b.p.due-a.p.due,fondo:(a,b)=>creditOf(b.c.id)-creditOf(a.c.id),reciente:(a,b)=>b.p.last.localeCompare(a.p.last),nombre:()=>0}[clientSort];
+ const by={compras:(a,b)=>b.p.n-a.p.n||b.p.total-a.p.total,deuda:(a,b)=>b.p.due-a.p.due,fondo:(a,b)=>fundValue(b.c.id)-fundValue(a.c.id),reciente:(a,b)=>b.p.last.localeCompare(a.p.last),nombre:()=>0}[clientSort];
  rows.sort((a,b)=>by(a,b)||a.c.name.localeCompare(b.c.name));
  const opt=(v,l)=>`<option value="${v}" ${clientSort===v?'selected':''}>${l}</option>`;
  app.innerHTML=`<button class="gold wide" id="new">+ Nuevo cliente</button><h3>Clientes</h3>
   <div class="chips" role="group" aria-label="Filtrar clientes">${FILTERS.map(([k,l,f])=>`<button class="cf ${clientFilter===k?'on':''}" data-f="${k}" aria-pressed="${clientFilter===k}">${l}<i>${all.filter(f).length}</i></button>`).join('')}</div>
   <label for="so">Ordenar por</label><select id="so">${opt('compras','Más compras')}${opt('deuda','Mayor deuda')}${opt('fondo','Mayor fondo')}${opt('reciente','Compra más reciente')}${opt('nombre','Nombre')}</select>`+
-  (rows.map(({c,p})=>`<button class="item" data-id="${esc(c.id)}"><div>${esc(c.name)}${c.nick?` <small style="display:inline">(${esc(c.nick)})</small>`:''}${c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${esc(c.phone)}</small></div><div class="r"><b>${times(p.n)}</b><small>${p.due?'Debe '+usd(p.due):creditOf(c.id)>0?'Fondo '+usd(creditOf(c.id)):''}</small></div></button>`).join('')||'<p class="empty">No hay clientes en este filtro.</p>');
+  (rows.map(({c,p})=>`<button class="item" data-id="${esc(c.id)}"><div>${esc(c.name)}${c.nick?` <small style="display:inline">(${esc(c.nick)})</small>`:''}${c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${esc(c.phone)}</small></div><div class="r"><b>${times(p.n)}</b><small>${p.due?'Debe '+usd(p.due):hasFund(c.id)?'Fondo '+fundText(fundBal(c.id)):''}</small></div></button>`).join('')||'<p class="empty">No hay clientes en este filtro.</p>');
  app.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{clientFilter=b.dataset.f;render()});
  $('#so').onchange=e=>{clientSort=e.target.value;render()};
  $('#new').onclick=()=>{backTo=['clients'];go('client')};
@@ -1185,7 +1255,13 @@ function portalInvoice(i){
  const owes=t.due&&!i.cancelled;
  return {numero:i.number,fecha:i.date,estado:status(i),vence:i.dueDate||'',lineas:lines,cuentas:rows,total:usd(t.total),totalCup:rate?cupText(totalCup(i)):'',
   pagado:t.paid&&!i.cancelled?usd(t.paid):'',resta:usd(t.due),restaCup:owes&&rate?cupText(dueCup(i)):'',
+  fondo:((i.payments||[]).find(x=>x.fundInfo)||{}).fundInfo||null,
   tasa:rate?`Tasa: 1 USD = ${rate} CUP.${owes&&db.s.rateNote?' '+db.s.rateNote:''}`:'',nota:i.note||''};
+}
+function portalFund(id){
+ const b=fundBal(id);
+ return {hay:hasFund(id),usd:usd(Math.round(b.USD*100)),cup:cupText(b.CUP),texto:fundText(b),
+  movs:db.fund.filter(f=>f.clientId===id).sort((x,y)=>y.date.localeCompare(x.date)).slice(0,15).map(f=>({fecha:f.date,texto:FUND_KIND[f.kind]||'Movimiento',monto:(f.amount>0?'+':'-')+fundAmt(f.cur,f.amount)}))};
 }
 function portalData(c){
  const mine=db.invoices.filter(i=>i.clientId===c.id);
@@ -1200,7 +1276,7 @@ function portalData(c){
  /* envíos cuyo pedido ya no existe */
  for(const e of mine.filter(i=>isShip(i)&&!i.cancelled&&!orders.some(o=>o.id===i.orderId)).sort(newest))list.push({factura:null,envio:portalInvoice(e)});
  const owing=mine.filter(i=>!i.cancelled&&calc(i).due);
- return {nombre:firstName(callName(c))||callName(c),compras:purchases(c.id).n,saldo:usd(Math.max(0,creditOf(c.id))),
+ return {nombre:firstName(callName(c))||callName(c),compras:purchases(c.id).n,fondo:portalFund(c.id),
   debe:usd(owing.reduce((a,i)=>a+calc(i).due,0)),debeCup:owing.length?cupText(owing.reduce((a,i)=>a+dueCup(i),0)):'',pedidos:list};
 }
 const portalStore=()=>({nombre:db.s.name,telefono:db.s.phone,logo:db.s.logo,cuentas:accountLines().map(a=>({metodo:a.m,info:a.info}))});
@@ -1301,6 +1377,37 @@ function portalSettings(){
  $('#psave').onclick=async()=>{store();portalStatus();await sync();toast(statusText())};
  $('#pall').onclick=async()=>{store();setPortal({sent:Object.fromEntries(Object.keys(portal().sent).map(k=>[k,''])),store:''});await sync();toast(statusText())};
 }
+function fundBox(id){
+ const b=fundBal(id),hist=db.fund.filter(f=>f.clientId===id).sort((x,y)=>y.date.localeCompare(x.date)).slice(0,12);
+ return `<h3>Fondo</h3><div class="totals"><div class="tot main"><span>Fondo en USD</span><b>${usd(Math.round(b.USD*100))}</b></div><div class="tot main"><span>Fondo en CUP</span><b>${cupText(b.CUP)}</b></div></div>
+ <div class="line" style="margin-top:12px"><b>Recibir dinero para su fondo</b><div class="row"><div><label for="fdw">Entra en</label><select id="fdw">${walletOptions('Efectivo USD')}</select></div><div><label for="fda" id="fdl">Monto (USD)</label><input id="fda" inputmode="decimal"></div></div><div class="actions"><button class="pri wide" id="fdok">Guardar depósito</button></div></div>
+ ${b.USD>0||b.CUP>0?`<div class="line"><b>Devolver o retirar del fondo</b><div class="row"><div><label for="frc">Moneda</label><select id="frc">${b.USD>0?'<option>USD</option>':''}${b.CUP>0?'<option>CUP</option>':''}</select></div><div><label for="fra">Monto (vacío = todo)</label><input id="fra" inputmode="decimal"></div></div><label for="frw">Sale de</label><select id="frw"></select><div class="actions"><button class="wide" id="frok">Devolver</button></div></div>`:''}
+ ${hist.map(f=>`<div class="item"><div>${FUND_KIND[f.kind]||'Movimiento'}<small>${fdate(f.date)}${f.note?' '+esc(f.note):''}</small></div><div class="r">${f.amount>0?'+':'-'}${fundAmt(f.cur,f.amount)}</div></div>`).join('')}`;
+}
+function bindFund(id,c){
+ $('#fdw').onchange=()=>$('#fdl').textContent=`Monto (${inCup($('#fdw').value)?'CUP':'USD'})`;
+ $('#fdok').onclick=()=>{
+  const w=$('#fdw').value,a=inCup(w)?cupNum($('#fda').value):num($('#fda').value);
+  if(!a)return toast('Escribe el monto.');
+  db.moves.push({id:uid(),type:'fondo',account:w,amount:a,date:today(),note:c.name});
+  db.fund.push({id:uid(),clientId:id,cur:inCup(w)?'CUP':'USD',amount:a,kind:'deposito',date:today(),note:w});
+  if(save()){render();toast('Depósito guardado. Ya cuenta en la Caja.')}
+ };
+ if($('#frok')){
+  const fill=()=>{const cur=$('#frc').value;$('#frw').innerHTML=walletOptions('',WALLETS.filter(w=>inCup(w)===(cur==='CUP')))};
+  fill();$('#frc').onchange=fill;
+  $('#frok').onclick=e=>{
+   const cur=$('#frc').value,have=fundBal(id)[cur],w=$('#frw').value,raw=$('#fra').value.trim();
+   const a=raw?(cur==='CUP'?cupNum(raw):num(raw)):have;
+   if(!a||a>have)return toast('Ese monto es mayor que el fondo.');
+   sure(e.target,()=>{
+    db.fund.push({id:uid(),clientId:id,cur,amount:-a,kind:'devolucion',date:today(),note:w});
+    db.moves.push({id:uid(),type:'devolucion',account:w,amount:-a,date:today(),note:c.name});
+    save();render();
+   });
+  };
+ }
+}
 let backTo=['clients'];
 V.client=id=>{
  if(id&&!db.clients.some(x=>x.id===id))return swap('clients');
@@ -1317,7 +1424,7 @@ V.client=id=>{
  <label><input type="checkbox" id="vip" ${c.vip?'checked':''}>Cliente VIP (tarifa especial por libra)</label>
  <div class="row" id="vipbox"><div><label for="va">Aéreo VIP (USD/lb)</label><input id="va" inputmode="decimal" placeholder="${esc(db.s.vipAir||db.s.air)}" value="${esc(c.airPrice)}"></div><div><label for="vs">Marítimo VIP (USD/lb)</label><input id="vs" inputmode="decimal" placeholder="${esc(db.s.vipSea||db.s.sea)}" value="${esc(c.seaPrice)}"></div></div>
  <div class="actions"><button id="back">Volver</button><button class="pri" id="ok">Guardar cliente</button>${id?'<button class="del wide" id="rm">Eliminar cliente</button>':''}</div>
- ${p&&creditOf(id)>0?`<div class="line" style="margin-top:12px"><b>Saldo a favor: ${usd(creditOf(id))}</b><div class="row"><div><label for="dw">Devolver desde</label><select id="dw">${walletOptions('Efectivo USD')}</select></div><div id="drbox" hidden><label for="dr">Tasa CUP por USD</label><input id="dr" inputmode="decimal"></div></div><div class="actions"><button class="wide" id="dok">Devolver el saldo</button></div></div>`:''}
+ ${p?fundBox(id):''}
  ${id&&c.phone?`<h3>Contactar</h3><div class="actions"><button id="kcall">Llamar</button><button id="ksms">SMS</button><button id="kwa">WhatsApp</button>${c.email?'<button id="kmail">Correo</button>':''}</div>`:''}
  ${p?'<h3>App de clientes</h3><div id="acc"></div>':''}
  ${p&&p.n?'<div class="actions"><button class="gold wide" id="sumc">Resumen para el cliente</button></div>':''}
@@ -1335,18 +1442,7 @@ V.client=id=>{
   if($('#kmail'))$('#kmail').onclick=()=>{location.href='mailto:'+c.email+'?subject='+encodeURIComponent(db.s.name)+'&body='+encodeURIComponent(hi)};
  }
  if($('#sumc'))$('#sumc').onclick=()=>go('summary',id);
- if($('#dok')){
-  $('#dw').onchange=()=>$('#drbox').hidden=!inCup($('#dw').value);
-  $('#dok').onclick=e=>{
-   const w=$('#dw').value,rate=num($('#dr').value),owed=creditOf(id);
-   if(inCup(w)&&!rate)return toast('Escribe la tasa de la devolución.');
-   sure(e.target,()=>{
-    db.credits.push({id:uid(),clientId:id,usdCents:-owed,date:today()});
-    db.moves.push({id:uid(),type:'devolucion',account:w,amount:-(inCup(w)?Math.round(owed/100*rate):owed/100),date:today(),note:c.name});
-    save();render();
-   });
-  };
- }
+ if(p)bindFund(id,c);
  $('#vipbox').hidden=!c.vip;
  $('#vip').onchange=e=>$('#vipbox').hidden=!e.target.checked;
  $('#back').onclick=back;
@@ -1402,7 +1498,7 @@ function ledger(){
  for(const m of db.moves){
   const src={k:'move',o:m};
   if(m.type==='cambio'){add(m.from,-m.out,m.date,'Cambio a '+m.to,m.note,src);add(m.to,m.in,m.date,'Cambio desde '+m.from,m.note,src)}
-  else add(m.account,m.amount,m.date,{retiro:'Retiro personal',ajuste:'Ajuste de saldo',vuelto:'Vuelto',devolucion:'Devolución de saldo'}[m.type],m.note,src);
+  else add(m.account,m.amount,m.date,{retiro:'Retiro personal',ajuste:'Ajuste de saldo',vuelto:'Vuelto',devolucion:'Devolución de fondo',fondo:'Fondo de cliente'}[m.type],m.note,src);
  }
  return out;
 }
@@ -1505,9 +1601,12 @@ function withdrawable(){
  return {net,pct,taken,allowed,free:Math.max(0,allowed-taken),over:Math.max(0,taken-allowed)};
 }
 let cashForm='cambio',cashFilter='',editing='';
+let retRows=[{w:'Efectivo CUP',a:''}];
 V.cash=()=>{
  const l=ledger(),b=balances(l),r=rateCheck(today().slice(0,7)),av=withdrawable();
  const totalUsd=USD_WALLETS.reduce((a,w)=>a+b[w],0),totalCup_=b['Efectivo CUP']+b['Tarjeta CUP'];
+ const drate=dayRate(),general=totalUsd+(drate?totalCup_/drate:0);
+ const owedUsd=db.fund.filter(f=>f.cur==='USD').reduce((a,f)=>a+f.amount,0),owedCup=db.fund.filter(f=>f.cur==='CUP').reduce((a,f)=>a+f.amount,0);
  const tile=(key,cls,label,value,note)=>`<button class="tot ${cls} ${cashFilter===key?'on':''}" data-w="${key}" aria-pressed="${cashFilter===key}"><span>${label}</span><b>${value}</b><small>${note}</small></button>`;
  const inFilter=w=>!cashFilter||(cashFilter==='USD'?!inCup(w):cashFilter==='CUP'?inCup(w):w===cashFilter);
  const moves=l.filter(x=>inFilter(x.account)).reverse().sort((x,y)=>y.date.localeCompare(x.date)).slice(0,cashFilter?300:40);
@@ -1516,16 +1615,18 @@ V.cash=()=>{
  const pick=(id,label,sel)=>`<div><label for="${id}">${label}</label><select id="${id}">${walletOptions(sel)}</select></div>`;
  const forms={
   cambio:`<div class="row">${pick('mf','Sale de','Efectivo CUP')}${pick('mt2','Entra en','Zelle')}</div><div class="row">${box('mo','Cuánto sale')}${box('mi','Cuánto entra')}</div><p class="eq" id="mr"></p>`,
-  retiro:`${pick('mw','Sale de','Efectivo CUP')}<div class="row">${box('ma','Cuánto sacas')}<div id="mrbox">${box('mrate','Tasa CUP por USD')}</div></div><p class="eq" id="mr"></p>`,
+  retiro:`<div id="rr"></div><button class="wide" id="rradd">+ Añadir otra moneda o lugar</button><div id="mrbox">${box('mrate','Tasa CUP por USD (para las líneas en CUP)')}</div><p class="eq" id="mr"></p>`,
   ajuste:`${pick('mw','Dónde','Efectivo USD')}${box('ma','Cuánto hay de verdad ahora')}<p class="eq" id="mr"></p>`
  };
  app.innerHTML=`<h2>Caja</h2>
  <div class="totals">
+  <div class="tot main" style="grid-column:1/-1"><span>Total general en USD</span><b>${amountText('USD',Math.round(general*100)/100)}</b><small>${drate?`con los CUP a ${drate} por 1 USD`:'escribe la tasa del día abajo para sumar los CUP'}</small></div>
   ${tile('USD','main','Total en USD',amountText('USD',totalUsd),'efectivo, Zelle y PayPal')}
   ${tile('CUP','main','Total en CUP',amountText('CUP',totalCup_),'efectivo y tarjeta')}
   ${WALLETS.map(w=>tile(w,'',w,amountText(w,b[w]),'ver movimientos')).join('')}
  </div>
- ${db.credits.reduce((a,c)=>a+c.usdCents,0)>0?`<p class="note">De este dinero, ${usd(db.credits.reduce((a,c)=>a+c.usdCents,0))} es saldo a favor de tus clientes.</p>`:''}
+ <label for="dayr">Tasa del día (CUP por 1 USD)</label><input id="dayr" inputmode="decimal" value="${esc(db.s.dayRate||'')}" placeholder="${esc(db.s.rate)}">
+ ${owedUsd>0||owedCup>0?`<p class="note">De este dinero, ${[owedUsd>0&&usd(Math.round(owedUsd*100)),owedCup>0&&cupText(owedCup)].filter(Boolean).join(' y ')} es fondo de tus clientes.</p>`:''}
  ${r.charged&&r.bought?`<p class="note">Este mes cobraste CUP a ${r.charged.toFixed(0)} y compraste USD a ${r.bought.toFixed(0)}. ${r.diff>.005?`Perdiste unos ${usd(Math.round(r.diff*100))} por la tasa.`:r.diff<-.005?`Ganaste unos ${usd(Math.round(-r.diff*100))} por la tasa.`:'Sin diferencia.'}</p>`:''}
  <h3>Disponible para retiro</h3>
  <div class="sum" style="margin-top:0">
@@ -1555,20 +1656,30 @@ V.cash=()=>{
   if($('#edel'))$('#edel').onclick=e=>sure(e.target,()=>{deleteMovement(current);editing='';render()});
  }
  const val=(id,w)=>inCup(w)?cupNum($(id).value):num($(id).value);
+ const drawRet=()=>{
+  if(cashForm!=='retiro')return;
+  $('#rr').innerHTML=retRows.map((r,n)=>`<div class="row" style="align-items:end"><div><label for="mw${n||''}">Sale de</label><select id="mw${n||''}" data-rw="${n}">${walletOptions(r.w)}</select></div><div><label for="ma${n||''}">Cuánto sacas (${inCup(r.w)?'CUP':'USD'})</label><input id="ma${n||''}" data-ra="${n}" inputmode="decimal" value="${esc(r.a)}"></div>${retRows.length>1?`<button class="del" style="flex:0 0 46px;margin:0" data-rx="${n}" aria-label="Quitar línea">✕</button>`:''}</div>`).join('');
+  $('#rr').querySelectorAll('[data-rw]').forEach(e=>e.onchange=()=>{retRows[+e.dataset.rw].w=e.value;drawRet();live()});
+  $('#rr').querySelectorAll('[data-ra]').forEach(e=>e.oninput=()=>{retRows[+e.dataset.ra].a=e.value;live()});
+  $('#rr').querySelectorAll('[data-rx]').forEach(e=>e.onclick=()=>{retRows.splice(+e.dataset.rx,1);drawRet();live()});
+  $('#rradd').onclick=()=>{retRows.push({w:retRows.some(r=>!inCup(r.w))?'Efectivo CUP':'Efectivo USD',a:''});drawRet();live()};
+ };
  const raw=()=>String($('#ma').value).trim();
  const live=()=>{
   if(cashForm==='cambio'){
    const f=$('#mf').value,t=$('#mt2').value,o=val('#mo',f),i=val('#mi',t);
    $('#mr').textContent=o&&i&&inCup(f)!==inCup(t)?`Tasa de este cambio: ${((inCup(f)?o:i)/(inCup(f)?i:o)).toFixed(2)} CUP por USD`:'';
   }else if(cashForm==='retiro'){
-   const c=inCup($('#mw').value),rate=num($('#mrate').value);
-   $('#mrbox').hidden=!c;
-   $('#mr').textContent=`Disponible: ${usd(av.free)}${c&&rate?' ≈ '+cupText(Math.floor(av.free/100*rate)):''}`;
+   const rate=num($('#mrate').value),any=retRows.some(r=>inCup(r.w));
+   $('#mrbox').hidden=!any;
+   const got=retRows.reduce((a,r)=>{const v=inCup(r.w)?cupNum(r.a):num(r.a);return a+(v&&(!inCup(r.w)||rate)?Math.round(v/(inCup(r.w)?rate:1)*100):0)},0);
+   $('#mr').textContent=`Disponible: ${usd(av.free)}${any&&rate?' ≈ '+cupText(Math.floor(av.free/100*rate)):''}. Retiras: ${usd(got)}${got>av.free?' (te pasas)':''}`;
   }
   else{const w=$('#mw').value;$('#mr').textContent=`La app calcula: ${amountText(w,b[w])}`}
  };
- live();
- ['mf','mt2','mo','mi','mw','ma','mrate'].forEach(id=>{if($('#'+id))$('#'+id).oninput=live});
+ drawRet();live();
+ ['mf','mt2','mo','mi',...(cashForm==='retiro'?[]:['mw','ma']),'mrate'].forEach(id=>{if($('#'+id))$('#'+id).oninput=live});
+ $('#dayr').onchange=e=>{db.s.dayRate=String(num(e.target.value)||'');save();render()};
  $('#pct').onchange=e=>{
   const v=e.target.value.trim().replace(',','.');
   if(!/^\d+(\.\d+)?$/.test(v)||+v>100){e.target.value=db.s.withdrawPct;return toast('Escribe un porcentaje entre 0 y 100.')}
@@ -1582,12 +1693,15 @@ V.cash=()=>{
    if(m.from===m.to)return toast('Elige dos lugares distintos.');
    if(!m.out||!m.in)return toast('Escribe cuánto sale y cuánto entra.');
   }else if(cashForm==='retiro'){
-   const w=m.account=$('#mw').value,a=val('#ma',w),rate=num($('#mrate').value);
-   if(!a)return toast('Escribe cuánto sacas.');
-   if(inCup(w)&&!rate)return toast('Escribe la tasa de este retiro.');
-   m.amount=-a;m.usdCents=Math.round(a/(inCup(w)?rate:1)*100);
-   const free=withdrawable().free;
-   if(m.usdCents>free)return toast(free?`Solo puedes retirar ${usd(free)}${inCup(w)?' ≈ '+cupText(Math.floor(free/100*rate)):''}.`:'Ahora no tienes nada disponible para retirar.');
+   const rate=num($('#mrate').value),lines=retRows.map(r=>({w:r.w,a:inCup(r.w)?cupNum(r.a):num(r.a)})).filter(l=>l.a>0);
+   if(!lines.length)return toast('Escribe cuánto sacas.');
+   if(lines.some(l=>inCup(l.w))&&!rate)return toast('Escribe la tasa de este retiro.');
+   const parts=lines.map(l=>({...m,id:uid(),account:l.w,amount:-l.a,usdCents:Math.round(l.a/(inCup(l.w)?rate:1)*100),group:m.id}));
+   const free=withdrawable().free,sum=parts.reduce((a,x)=>a+x.usdCents,0);
+   if(sum>free)return toast(free?`En total puedes retirar ${usd(free)}${rate?' ≈ '+cupText(Math.floor(free/100*rate)):''}. Estás pidiendo ${usd(sum)}.`:'Ahora no tienes nada disponible para retirar.');
+   db.moves.push(...parts);retRows=[{w:'Efectivo CUP',a:''}];
+   if(save())render();
+   return;
   }else{
    const w=m.account=$('#mw').value;
    if(!/\d/.test(raw()))return toast('Escribe cuánto hay (puede ser 0).');
