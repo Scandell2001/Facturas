@@ -1212,28 +1212,110 @@ function bindExpenses(clientId){
 /* la Caja: entradas y salidas de cada lugar donde hay dinero, en su moneda */
 function ledger(){
  const out=[];
- const add=(account,amount,date,label,detail,moveId)=>{if(amount&&WALLETS.includes(account))out.push({account,amount,date,label,detail,moveId})};
+ const add=(account,amount,date,label,detail,src)=>{if(amount&&WALLETS.includes(account))out.push({account,amount,date,label,detail,src,key:src.k+':'+src.o.id+':'+account})};
  for(const i of db.invoices){
-  for(const p of i.payments||[]){
+  (i.payments||[]).forEach((p,n)=>{
    const w=walletOf(p.method);
-   add(w,p.got??(inCup(w)?p.amount??p.usdCents/100*num(i.rate):p.usdCents/100),p.date,'Cobro '+i.number,cli(i).name);
-  }
+   add(w,p.got??(inCup(w)?p.amount??p.usdCents/100*num(i.rate):p.usdCents/100),p.date,'Cobro '+i.number,cli(i).name,{k:'pay',o:{id:i.id+'.'+n},inv:i,p});
+  });
   if(i.cancelled||!money(i).real)continue;
   if(!isShip(i)){
-   if(!db.buys.some(b=>b.orderIds.includes(i.id)))add('Zelle',-num(i.costStore),paidOn(i),'Tienda '+i.number,cli(i).name);
+   if(!db.buys.some(b=>b.orderIds.includes(i.id)))add(i.costAccount||'Zelle',-num(i.costStore),paidOn(i),'Tienda '+i.number,cli(i).name,{k:'cost',o:i});
   }else if(i.delivery){
    const o=orderOf(i);
-   if(o&&stepOf(o)===6)add('Efectivo CUP',-(i.deliveryCostCup!==undefined?cupNum(i.deliveryCostCup):num(i.deliveryCost)*num(i.rate)),i.date,'Mensajero '+i.number,cli(i).name);
+   if(o&&stepOf(o)===6)add('Efectivo CUP',-(i.deliveryCostCup!==undefined?cupNum(i.deliveryCostCup):num(i.deliveryCost)*num(i.rate)),i.date,'Mensajero '+i.number,cli(i).name,{k:'courier',o:i});
   }
  }
- for(const b of db.buys)add(b.account||'Zelle',-b.usdCents/100,b.date,'Compra en '+b.store,b.note);
- for(const l of db.lots)add(l.account||'Zelle',-l.usdCents/100,l.date,'Pago a la agencia',l.note);
- for(const x of db.expenses)if(x.account)add(x.account,-x.amount,x.date,x.type,x.desc);
+ for(const b of db.buys)add(b.account||'Zelle',-b.usdCents/100,b.date,'Compra en '+b.store,b.note,{k:'buy',o:b});
+ for(const l of db.lots)add(l.account||'Zelle',-l.usdCents/100,l.date,'Pago a la agencia',l.note,{k:'lot',o:l});
+ for(const x of db.expenses)if(x.account)add(x.account,-x.amount,x.date,x.type,x.desc,{k:'exp',o:x});
  for(const m of db.moves){
-  if(m.type==='cambio'){add(m.from,-m.out,m.date,'Cambio a '+m.to,m.note,m.id);add(m.to,m.in,m.date,'Cambio desde '+m.from,m.note,m.id)}
-  else add(m.account,m.amount,m.date,{retiro:'Retiro personal',ajuste:'Ajuste de saldo',vuelto:'Vuelto',devolucion:'Devolución de saldo'}[m.type],m.note,m.payId||m.type==='devolucion'?undefined:m.id);
+  const src={k:'move',o:m};
+  if(m.type==='cambio'){add(m.from,-m.out,m.date,'Cambio a '+m.to,m.note,src);add(m.to,m.in,m.date,'Cambio desde '+m.from,m.note,src)}
+  else add(m.account,m.amount,m.date,{retiro:'Retiro personal',ajuste:'Ajuste de saldo',vuelto:'Vuelto',devolucion:'Devolución de saldo'}[m.type],m.note,src);
  }
  return out;
+}
+/* editor de un movimiento: cambia el registro del que sale */
+function movementEditor(x){
+ const {k,o,inv,p}=x.src;
+ const field=(id,label,value,type='text')=>`<div><label for="${id}">${label}</label><input id="${id}" type="${type}" ${type==='text'&&id!=='en'?'inputmode="decimal"':''} value="${esc(value)}"></div>`;
+ const place=(id,label,value,list=WALLETS)=>`<div><label for="${id}">${label}</label><select id="${id}">${walletOptions(value,list)}</select></div>`;
+ const same=w=>WALLETS.filter(z=>inCup(z)===inCup(w));
+ let body='',can=false,open=null;
+ if(k==='pay'){
+  body=place('ew','Dónde entró',x.account,same(x.account).filter(w=>METHODS.some(m=>walletOf(m)===w)))+field('ed','Fecha',p.date,'date')+'<p class="eq">Para cambiar el monto, quita el cobro dentro de la factura y regístralo de nuevo.</p>';
+  open=inv;
+ }else if(k==='cost'){
+  body=place('ew','Pagado con',x.account,USD_WALLETS)+field('ea','Costo de la tienda (USD)',o.costStore);open=o;
+ }else if(k==='courier'){
+  body=field('ea','Pagado al mensajero (CUP)',-x.amount);open=o;
+ }else if(k==='buy'||k==='lot'){
+  body=place('ew','Pagado con',x.account,USD_WALLETS)+field('ea','Total pagado (USD)',o.usdCents/100)+field('ed','Fecha',o.date,'date');can=true;
+ }else if(k==='exp'){
+  body=place('ew','Pagado con',o.account,same(o.account))+field('ea',`Costo (${inCup(o.account)?'CUP':'USD'})`,o.amount)+(inCup(o.account)?field('er','Tasa CUP por USD',o.rate):'')+field('ed','Fecha',o.date,'date')+field('en','Detalle',o.desc);can=true;
+ }else if(o.type==='cambio'){
+  body=place('ef','Sale de',o.from)+field('eo','Cuánto sale',o.out)+place('et','Entra en',o.to)+field('ei','Cuánto entra',o.in)+field('ed','Fecha',o.date,'date')+field('en','Detalle',o.note);can=true;
+ }else if(o.type==='retiro'){
+  body=place('ew','Sale de',o.account,same(o.account))+field('ea','Cuánto sacaste',-o.amount)+(inCup(o.account)?field('er','Tasa CUP por USD',Math.round(-o.amount/o.usdCents*1e4)/100):'')+field('ed','Fecha',o.date,'date')+field('en','Detalle',o.note);can=true;
+ }else if(o.type==='ajuste'){
+  body=place('ew','Dónde',o.account,same(o.account))+field('ea','Diferencia ajustada (con - si resta)',o.amount)+field('ed','Fecha',o.date,'date')+field('en','Detalle',o.note);can=true;
+ }else{
+  body=place('ew','Dónde',o.account,same(o.account))+field('ed','Fecha',o.date,'date');
+ }
+ return {html:`<div class="line">${body}<div class="actions"><button class="pri wide" id="eok">Guardar cambios</button>${open?'<button class="wide" id="eop">Abrir factura</button>':''}${can?'<button class="del wide" id="edel">Eliminar movimiento</button>':''}</div></div>`,open};
+}
+function saveMovement(x){
+ const {k,o,p}=x.src;
+ const v=id=>$('#'+id)?$('#'+id).value.trim():'';
+ const w=v('ew'),date=v('ed');
+ const amount=(id,wallet)=>inCup(wallet)?cupNum(v(id)):num(v(id));
+ const bad=m=>{toast(m);return false};
+ if(k==='pay'){
+  if(walletOf(p.method)!==w)p.method=METHODS.find(m=>walletOf(m)===w);
+  p.date=date||p.date;
+ }else if(k==='cost'){
+  if(!/\d/.test(v('ea')))return bad('Escribe el costo (puede ser 0).');
+  o.costStore=v('ea');o.costAccount=w;
+ }else if(k==='courier'){
+  if(!/\d/.test(v('ea')))return bad('Escribe cuánto pagaste (puede ser 0).');
+  o.deliveryCostCup=v('ea');delete o.deliveryCost;
+ }else if(k==='buy'||k==='lot'){
+  if(!num(v('ea')))return bad('Escribe cuánto pagaste.');
+  Object.assign(o,{account:w,usdCents:cents(v('ea')),date:date||o.date});
+ }else if(k==='exp'){
+  const a=amount('ea',w),rate=num(v('er'));
+  if(!a)return bad('Escribe el costo.');
+  if(inCup(w)&&!rate)return bad('Escribe la tasa.');
+  Object.assign(o,{account:w,amount:a,rate:inCup(w)?rate:undefined,usdCents:Math.round(a/(inCup(w)?rate:1)*100),date:date||o.date,desc:v('en')});
+ }else if(o.type==='cambio'){
+  const from=v('ef'),to=v('et'),out=amount('eo',from),into=amount('ei',to);
+  if(from===to)return bad('Elige dos lugares distintos.');
+  if(!out||!into)return bad('Escribe cuánto sale y cuánto entra.');
+  Object.assign(o,{from,to,out,in:into,date:date||o.date,note:v('en')});
+ }else if(o.type==='retiro'){
+  const a=amount('ea',w),rate=num(v('er'));
+  if(!a)return bad('Escribe cuánto sacaste.');
+  if(inCup(w)&&!rate)return bad('Escribe la tasa.');
+  const usdCents=Math.round(a/(inCup(w)?rate:1)*100);
+  const free=withdrawable();
+  /* lo disponible incluye lo que este mismo retiro ya ocupaba */
+  const max=Math.max(0,free.allowed-(free.taken-o.usdCents));
+  if(usdCents>o.usdCents&&usdCents>max)return bad(`Este retiro puede ser de ${usd(Math.max(max,o.usdCents))} como máximo.`);
+  Object.assign(o,{account:w,amount:-a,usdCents,date:date||o.date,note:v('en')});
+ }else if(o.type==='ajuste'){
+  const raw=v('ea');
+  const value=(raw.startsWith('-')?-1:1)*(inCup(w)?cupNum(raw.replace('-','')):num(raw.replace('-','')));
+  if(!value)return bad('Escribe la diferencia, o elimina el ajuste.');
+  Object.assign(o,{account:w,amount:value,date:date||o.date,note:v('en')});
+ }else Object.assign(o,{account:w,date:date||o.date});
+ return save();
+}
+function deleteMovement(x){
+ const {k,o}=x.src;
+ const list={buy:'buys',lot:'lots',exp:'expenses',move:'moves'}[k];
+ db[list]=db[list].filter(y=>y!==o);
+ save();
 }
 const balances=l=>Object.fromEntries(WALLETS.map(w=>[w,Math.round(l.filter(x=>x.account===w).reduce((a,x)=>a+x.amount,0)*100)/100]));
 const amountText=(w,v)=>(v<0?'-':'')+(inCup(w)?cupText(Math.abs(v)):usd(Math.round(Math.abs(v)*100)));
@@ -1252,10 +1334,14 @@ function withdrawable(){
  const allowed=Math.max(0,Math.floor(net*pct/100));
  return {net,pct,taken,allowed,free:Math.max(0,allowed-taken),over:Math.max(0,taken-allowed)};
 }
-let cashForm='cambio';
+let cashForm='cambio',cashFilter='',editing='';
 V.cash=()=>{
  const l=ledger(),b=balances(l),r=rateCheck(today().slice(0,7)),av=withdrawable();
  const totalUsd=USD_WALLETS.reduce((a,w)=>a+b[w],0),totalCup_=b['Efectivo CUP']+b['Tarjeta CUP'];
+ const tile=(key,cls,label,value,note)=>`<button class="tot ${cls} ${cashFilter===key?'on':''}" data-w="${key}" aria-pressed="${cashFilter===key}"><span>${label}</span><b>${value}</b><small>${note}</small></button>`;
+ const inFilter=w=>!cashFilter||(cashFilter==='USD'?!inCup(w):cashFilter==='CUP'?inCup(w):w===cashFilter);
+ const moves=l.filter(x=>inFilter(x.account)).reverse().sort((x,y)=>y.date.localeCompare(x.date)).slice(0,cashFilter?300:40);
+ const current=moves.find(x=>x.key===editing),editor=current&&movementEditor(current);
  const box=(id,label,type='text')=>`<div><label for="${id}">${label}</label><input id="${id}" type="${type}" ${type==='text'&&id!=='mn'?'inputmode="decimal"':''} ${type==='date'?`value="${today()}"`:''}></div>`;
  const pick=(id,label,sel)=>`<div><label for="${id}">${label}</label><select id="${id}">${walletOptions(sel)}</select></div>`;
  const forms={
@@ -1265,9 +1351,9 @@ V.cash=()=>{
  };
  app.innerHTML=`<h2>Caja</h2>
  <div class="totals">
-  <div class="tot main"><span>Total en USD</span><b>${amountText('USD',totalUsd)}</b><small>efectivo, Zelle y PayPal</small></div>
-  <div class="tot main"><span>Total en CUP</span><b>${amountText('CUP',totalCup_)}</b><small>efectivo y tarjeta</small></div>
-  ${WALLETS.map(w=>`<div class="tot"><span>${w}</span><b>${amountText(w,b[w])}</b></div>`).join('')}
+  ${tile('USD','main','Total en USD',amountText('USD',totalUsd),'efectivo, Zelle y PayPal')}
+  ${tile('CUP','main','Total en CUP',amountText('CUP',totalCup_),'efectivo y tarjeta')}
+  ${WALLETS.map(w=>tile(w,'',w,amountText(w,b[w]),'ver movimientos')).join('')}
  </div>
  ${db.credits.reduce((a,c)=>a+c.usdCents,0)>0?`<p class="note">De este dinero, ${usd(db.credits.reduce((a,c)=>a+c.usdCents,0))} es saldo a favor de tus clientes.</p>`:''}
  ${r.charged&&r.bought?`<p class="note">Este mes cobraste CUP a ${r.charged.toFixed(0)} y compraste USD a ${r.bought.toFixed(0)}. ${r.diff>.005?`Perdiste unos ${usd(Math.round(r.diff*100))} por la tasa.`:r.diff<-.005?`Ganaste unos ${usd(Math.round(-r.diff*100))} por la tasa.`:'Sin diferencia.'}</p>`:''}
@@ -1283,8 +1369,21 @@ V.cash=()=>{
  <h3>Registrar</h3>
  <div class="seg">${[['cambio','Cambio'],['retiro','Retiro'],['ajuste','Ajustar saldo']].map(([k,t])=>`<button data-f="${k}" class="${k===cashForm?'on':''}">${t}</button>`).join('')}</div>
  <div class="line">${forms[cashForm]}<div class="row">${box('md','Fecha','date')}${box('mn','Detalle (opcional)')}</div><div class="actions"><button class="pri wide" id="mok">Guardar</button></div></div>
- <h3>Últimos movimientos</h3>
- ${l.slice().reverse().sort((x,y)=>y.date.localeCompare(x.date)).slice(0,40).map(x=>`<div class="item"><div>${esc(x.label)}<small>${fdate(x.date)}, ${x.account}. ${esc(x.detail)}</small></div><div class="r">${amountText(x.account,x.amount)}${x.moveId?` <button class="del" data-rmm="${esc(x.moveId)}" aria-label="Quitar movimiento">✕</button>`:''}</div></div>`).join('')||'<p class="empty">Empieza con "Ajustar saldo": pon cuánto hay en cada lugar.</p>'}`;
+ <h3 id="movh" style="scroll-margin-top:90px">${cashFilter?'Movimientos: '+(cashFilter==='USD'||cashFilter==='CUP'?'todo en '+cashFilter:cashFilter):'Últimos movimientos'}</h3>
+ ${cashFilter?'<button class="wide" id="allm" style="margin-bottom:10px">Ver todos los movimientos</button>':''}
+ ${moves.map((x,n)=>`<button class="item" data-mv="${n}" aria-expanded="${x===current}"><div>${esc(x.label)}<small>${fdate(x.date)}, ${x.account}. ${esc(x.detail)}</small></div><div class="r">${amountText(x.account,x.amount)}</div></button>${x===current?editor.html:''}`).join('')||`<p class="empty">${cashFilter?'Sin movimientos aquí.':'Empieza con "Ajustar saldo": pon cuánto hay en cada lugar.'}</p>`}`;
+ app.querySelectorAll('[data-w]').forEach(t=>t.onclick=()=>{
+  cashFilter=cashFilter===t.dataset.w?'':t.dataset.w;editing='';
+  render();
+  if(cashFilter)$('#movh').scrollIntoView({behavior:'smooth'});
+ });
+ if($('#allm'))$('#allm').onclick=()=>{cashFilter='';editing='';render()};
+ app.querySelectorAll('[data-mv]').forEach(t=>t.onclick=()=>{const k=moves[+t.dataset.mv].key;editing=editing===k?'':k;render()});
+ if(current){
+  $('#eok').onclick=()=>{if(saveMovement(current)){editing='';render();toast('Cambios guardados.')}};
+  if($('#eop'))$('#eop').onclick=()=>{editing='';go('inv',editor.open.id)};
+  if($('#edel'))$('#edel').onclick=e=>sure(e.target,()=>{deleteMovement(current);editing='';render()});
+ }
  const val=(id,w)=>inCup(w)?cupNum($(id).value):num($(id).value);
  const raw=()=>String($('#ma').value).trim();
  const live=()=>{
@@ -1299,14 +1398,13 @@ V.cash=()=>{
   else{const w=$('#mw').value;$('#mr').textContent=`La app calcula: ${amountText(w,b[w])}`}
  };
  live();
- app.querySelectorAll('.line input,.line select').forEach(e=>e.oninput=live);
+ ['mf','mt2','mo','mi','mw','ma','mrate'].forEach(id=>{if($('#'+id))$('#'+id).oninput=live});
  $('#pct').onchange=e=>{
   const v=e.target.value.trim().replace(',','.');
   if(!/^\d+(\.\d+)?$/.test(v)||+v>100){e.target.value=db.s.withdrawPct;return toast('Escribe un porcentaje entre 0 y 100.')}
   db.s.withdrawPct=v;save();render();
  };
  app.querySelectorAll('[data-f]').forEach(x=>x.onclick=()=>{cashForm=x.dataset.f;render()});
- app.querySelectorAll('[data-rmm]').forEach(x=>x.onclick=()=>sure(x,()=>{db.moves=db.moves.filter(m=>m.id!==x.dataset.rmm);save();render()}));
  $('#mok').onclick=()=>{
   const m={id:uid(),type:cashForm,date:$('#md').value||today(),note:$('#mn').value.trim()};
   if(cashForm==='cambio'){
