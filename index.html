@@ -168,7 +168,7 @@ function upgrade(){
 let db=blank();
 try{const d=JSON.parse(localStorage.getItem(KEY));if(d)db={...db,...d,s:{...DEF,...d.s}}}catch(e){}
 upgrade();
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db));return true}catch(e){toast('No se pudo guardar. Libera espacio o quita el logo.');return false}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db));syncSoon();return true}catch(e){toast('No se pudo guardar. Libera espacio o quita el logo.');return false}};
 
 const $=s=>document.querySelector(s);
 const app=$('#app');
@@ -1142,6 +1142,145 @@ V.clients=()=>{
  $('#new').onclick=()=>{backTo=['clients'];go('client')};
  app.querySelectorAll('.item').forEach(b=>b.onclick=()=>{backTo=['clients'];go('client',b.dataset.id)});
 };
+/* ---- App de clientes: envío de lo que cada cliente puede ver (nunca costos ni ganancias) ---- */
+const PORTAL_KEY='scandell-portal';
+/* la clave no va dentro de la copia de seguridad */
+const portal=()=>{try{return {server:'',link:'',key:'',sent:{},store:'',errors:{},at:'',error:'',...JSON.parse(read(PORTAL_KEY))}}catch(e){return {server:'',link:'',key:'',sent:{},store:'',errors:{},at:'',error:''}}};
+const setPortal=o=>write(PORTAL_KEY,JSON.stringify({...portal(),...o}));
+const webAddress=v=>{const a=String(v||'').trim().replace(/\/+$/,'');return a&&!/^https?:\/\//.test(a)?'https://'+a:a};
+const portalPhone=p=>{const d=String(p||'').replace(/\D/g,'');return d.length===10&&d.startsWith('53')?d.slice(2):d};
+const digest=t=>{let a=5381,b=52711;for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);a=(a*33^c)>>>0;b=(b*31+c)>>>0}return a.toString(36)+b.toString(36)+t.length};
+function randomText(n,abc){const out=[],max=256-256%abc.length;while(out.length<n)for(const x of crypto.getRandomValues(new Uint8Array(n)))if(x<max&&out.length<n)out.push(abc[x%abc.length]);return out.join('')}
+function newPin(){let p;do p=randomText(6,'0123456789');while(/^(\d)\1{5}$/.test(p)||'01234567890'.includes(p)||'09876543210'.includes(p));return {pin:p,ver:Date.now()}}
+/* lista de lo que sale del teléfono: solo lo que ya aparece en sus facturas */
+function portalInvoice(i){
+ const t=calc(i),rate=num(i.rate),ship=isShip(i);
+ const lines=ship?[{texto:SHIP[i.method]||'Envío',detalle:`${num(i.weight)} lb x ${usd(cents(i.priceLb))}`,importe:usd(t.sub)}]
+  :i.items.map(x=>({texto:`${num(x.qty)} x ${x.desc}`,detalle:x.store||'',importe:usd(Math.round(num(x.qty)*cents(x.price)))}));
+ const rows=[['Subtotal',usd(t.sub)]];
+ if(t.disc)rows.push(['Descuento','-'+usd(t.disc)]);
+ if(!ship)rows.push(['Taxes',usd(t.tax)]);
+ if(t.ship)rows.push([ship?'Delivery':'Envío local',feeText(i)]);
+ for(const f of t.fees)rows.push([f.label,usd(f.cents),'Por: '+f.detail]);
+ const owes=t.due&&!i.cancelled;
+ return {numero:i.number,fecha:i.date,estado:status(i),vence:i.dueDate||'',lineas:lines,cuentas:rows,total:usd(t.total),totalCup:rate?cupText(totalCup(i)):'',
+  pagado:t.paid&&!i.cancelled?usd(t.paid):'',resta:usd(t.due),restaCup:owes&&rate?cupText(dueCup(i)):'',
+  tasa:rate?`Tasa: 1 USD = ${rate} CUP.${owes&&db.s.rateNote?' '+db.s.rateNote:''}`:'',nota:i.note||''};
+}
+function portalData(c){
+ const mine=db.invoices.filter(i=>i.clientId===c.id);
+ const newest=(a,b)=>b.date.localeCompare(a.date)||b.number.localeCompare(a.number);
+ const orders=mine.filter(i=>!isShip(i)).sort(newest);
+ const open=o=>!o.cancelled&&(stepOf(o)<6||calc(o).due||(shipOf(o)&&calc(shipOf(o)).due));
+ let closed=0;
+ const list=orders.filter(o=>open(o)||closed++<20).map(o=>{
+  const e=shipOf(o),tr=o.order||{},n=days(o.date,tr.arrived);
+  return {factura:portalInvoice(o),envio:e?portalInvoice(e):null,paso:stepOf(o),cancelado:!!o.cancelled,rastreo:tr.tracking||'',detalle:tr.note||'',demora:n!==null&&n>=0?`Tu pedido demoró ${dayText(n)}.`:''};
+ });
+ /* envíos cuyo pedido ya no existe */
+ for(const e of mine.filter(i=>isShip(i)&&!i.cancelled&&!orders.some(o=>o.id===i.orderId)).sort(newest))list.push({factura:null,envio:portalInvoice(e)});
+ const owing=mine.filter(i=>!i.cancelled&&calc(i).due);
+ return {nombre:firstName(c.name)||c.name,compras:purchases(c.id).n,saldo:usd(Math.max(0,creditOf(c.id))),
+  debe:usd(owing.reduce((a,i)=>a+calc(i).due,0)),debeCup:owing.length?cupText(owing.reduce((a,i)=>a+dueCup(i),0)):'',pedidos:list};
+}
+const portalStore=()=>({nombre:db.s.name,telefono:db.s.phone,logo:db.s.logo,cuentas:accountLines().map(a=>({metodo:a.m,info:a.info}))});
+const portalItem=c=>{const x={id:c.id,telefono:portalPhone(c.phone),pinVer:c.portal.ver,datos:portalData(c)};return {x,hash:digest(JSON.stringify(x))}};
+let syncTimer,syncing=false,syncAgain=false;
+function syncSoon(ms=2500){clearTimeout(syncTimer);syncTimer=setTimeout(sync,ms)}
+async function sync(){
+ const start=portal();
+ if(!start.server||!start.key||navigator.onLine===false)return;
+ if(syncing){syncAgain=true;return}
+ syncing=true;
+ try{
+  const active=db.clients.filter(c=>c.portal);
+  const remove=Object.keys(start.sent).filter(id=>!active.some(c=>c.id===id));
+  const store=portalStore(),storeHash=digest(JSON.stringify(store));
+  const changed=active.map(c=>({c,...portalItem(c)})).filter(y=>start.sent[y.c.id]!==y.hash);
+  if(remove.length||changed.length||start.store!==storeHash){
+   const errors={};
+   for(let n=0;n<changed.length||n===0;n+=5){
+    const part=changed.slice(n,n+5),abort=new AbortController(),timer=setTimeout(()=>abort.abort(),30000);
+    const body={clientes:part.map(y=>({...y.x,pin:y.c.portal.pin}))};
+    if(n===0){body.quitar=remove;if(start.store!==storeHash)body.tienda=store}
+    let d;
+    try{
+     const r=await fetch(start.server+'/api/dueno/publicar',{method:'POST',signal:abort.signal,headers:{Authorization:'Bearer '+start.key},body:JSON.stringify(body)});
+     d=await r.json();
+     if(!r.ok||!d.ok)throw new Error(d.error||'El servidor no respondió bien.');
+    }finally{clearTimeout(timer)}
+    const now=portal();
+    if(now.server!==start.server)return;
+    if(n===0){remove.forEach(id=>delete now.sent[id]);now.store=storeHash}
+    for(const y of part){
+     const bad=d.errores.find(e=>e.id===y.c.id);
+     if(bad)errors[y.c.id]=bad.error;
+     else if(d.sinPin.includes(y.c.id)){y.c.portal=newPin();errors[y.c.id]='tiene un PIN nuevo; envíaselo';syncAgain=true}
+     else now.sent[y.c.id]=y.hash;
+    }
+    /* si el cliente ya puso su PIN, el inicial deja de guardarse */
+    for(const c of db.clients)if(c.portal&&c.portal.pin&&d.pinPropio.includes(c.id))delete c.portal.pin;
+    write(KEY,JSON.stringify(db));
+    setPortal({sent:now.sent,store:now.store});
+   }
+   setPortal({errors,error:'',at:new Date().toLocaleString('es')});
+  }else if(start.error)setPortal({error:''});
+ }catch(e){
+  setPortal({error:e.name==='AbortError'||e instanceof TypeError?'No hubo conexión con el servidor. Se intentará de nuevo.':e.message});
+ }finally{
+  syncing=false;
+  portalStatus();
+  if(syncAgain){syncAgain=false;syncSoon()}
+ }
+}
+function statusText(){
+ const p=portal();
+ if(!p.server||!p.key)return 'Todavía no está configurada.';
+ if(p.error)return p.error;
+ const bad=Object.entries(p.errors).map(([id,e])=>`${client(id).name}: ${e}`);
+ if(bad.length)return 'Revisa: '+bad.join('; ')+'.';
+ return p.at?'Último envío: '+p.at:'Aún no se ha enviado nada.';
+}
+function portalStatus(){const e=$('#pstat');if(e)e.textContent=statusText()}
+/* sección de la ficha del cliente */
+function accessBox(c){
+ const box=$('#acc');if(!box)return;
+ const p=portal(),x=c.portal;
+ if(!p.server||!p.key){box.innerHTML='<p>Primero configura "App de clientes" en Ajustes.</p>';return}
+ if(!x){
+  box.innerHTML='<button class="wide" id="pon">Dar acceso a la app</button>';
+  $('#pon').onclick=()=>{
+   const tel=portalPhone(c.phone);
+   if(tel.length<8)return toast('Escribe su teléfono completo y guarda la ficha.');
+   if(db.clients.some(o=>o.id!==c.id&&o.portal&&portalPhone(o.phone)===tel))return toast('Otro cliente con acceso usa ese teléfono.');
+   c.portal=newPin();save();accessBox(c);sync();
+  };
+  return;
+ }
+ box.innerHTML=`<div class="line">${x.pin?`<p style="margin-top:0">PIN para entrar</p><p class="code">${esc(x.pin)}</p><div class="actions"><button class="gold wide" id="pwa">Enviar acceso por WhatsApp</button></div>`:'<p style="margin-top:0">El cliente ya puso su propio PIN. Si lo olvidó, genera uno nuevo.</p>'}
+ <p class="eq" id="pstat">${esc(statusText())}</p>
+ <div class="actions"><button id="pnew">PIN nuevo</button><button class="del" id="poff">Quitar acceso</button></div></div>`;
+ if($('#pwa'))$('#pwa').onclick=()=>openWa(c.phone,[`Hola ${firstName(c.name)}, ya puedes ver tus pedidos en ${db.s.name}:`,...(p.link?[p.link]:[]),'',`Teléfono: ${portalPhone(c.phone)}`,`PIN: ${x.pin}`,'','Al entrar, pon tu propio PIN.'].join('\n'));
+ $('#pnew').onclick=e=>sure(e.target,()=>{c.portal=newPin();save();accessBox(c);sync()});
+ $('#poff').onclick=e=>sure(e.target,()=>{delete c.portal;save();accessBox(c);sync()});
+}
+function portalSettings(){
+ const p=portal();
+ const box=$('#port');
+ box.innerHTML=`<label for="psv">Dirección del servidor (Cloudflare)</label><input id="psv" type="url" placeholder="https://scandell-clientes.tu-nombre.workers.dev" value="${esc(p.server)}">
+ <label for="pln">Enlace de la app para tus clientes</label><input id="pln" type="url" placeholder="https://tu-usuario.github.io/mis-pedidos/" value="${esc(p.link)}">
+ <label for="pky">Clave secreta (la misma que pondrás en Cloudflare)</label><input id="pky" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(p.key)}">
+ <div class="actions"><button id="pgen">Crear clave</button><button id="pcopy">Copiar clave</button><button class="pri wide" id="psave">Guardar y enviar</button><button class="wide" id="pall">Enviar todo de nuevo</button></div>
+ <p class="eq" id="pstat">${esc(statusText())}</p>`;
+ const store=()=>{
+  const server=webAddress($('#psv').value),changed=server!==portal().server;
+  setPortal({server,link:webAddress($('#pln').value),key:$('#pky').value.trim(),error:'',...(changed?{sent:{},store:'',errors:{},at:''}:{})});
+ };
+ $('#pgen').onclick=e=>{const make=()=>{$('#pky').value=randomText(32,'abcdefghjkmnpqrstuvwxyz23456789');store();portalStatus();toast('Clave creada. Cópiala y ponla en Cloudflare.')};$('#pky').value?sure(e.target,make):make()};
+ $('#pcopy').onclick=()=>navigator.clipboard.writeText($('#pky').value).then(()=>toast('Clave copiada.')).catch(()=>{$('#pky').select();toast('Mantén el dedo sobre la clave para copiarla.')});
+ $('#psave').onclick=async()=>{store();portalStatus();await sync();toast(statusText())};
+ $('#pall').onclick=async()=>{store();setPortal({sent:Object.fromEntries(Object.keys(portal().sent).map(k=>[k,''])),store:''});await sync();toast(statusText())};
+}
 let backTo=['clients'];
 V.client=id=>{
  if(id&&!db.clients.some(x=>x.id===id))return swap('clients');
@@ -1157,13 +1296,14 @@ V.client=id=>{
  <div class="row" id="vipbox"><div><label for="va">Aéreo VIP (USD/lb)</label><input id="va" inputmode="decimal" placeholder="${esc(db.s.vipAir||db.s.air)}" value="${esc(c.airPrice)}"></div><div><label for="vs">Marítimo VIP (USD/lb)</label><input id="vs" inputmode="decimal" placeholder="${esc(db.s.vipSea||db.s.sea)}" value="${esc(c.seaPrice)}"></div></div>
  <div class="actions"><button id="back">Volver</button><button class="pri" id="ok">Guardar cliente</button>${id?'<button class="del wide" id="rm">Eliminar cliente</button>':''}</div>
  ${p&&creditOf(id)>0?`<div class="line" style="margin-top:12px"><b>Saldo a favor: ${usd(creditOf(id))}</b><div class="row"><div><label for="dw">Devolver desde</label><select id="dw">${walletOptions('Efectivo USD')}</select></div><div id="drbox" hidden><label for="dr">Tasa CUP por USD</label><input id="dr" inputmode="decimal"></div></div><div class="actions"><button class="wide" id="dok">Devolver el saldo</button></div></div>`:''}
+ ${p?'<h3>App de clientes</h3><div id="acc"></div>':''}
  ${p&&p.n?'<div class="actions"><button class="gold wide" id="sumc">Resumen para el cliente</button></div>':''}
  ${p?`<h3>Regalos y premios</h3>
  ${p.gifts.map(x=>`<div class="item"><div>${esc(x.type)}<small>${fdate(x.date)} ${esc(x.desc)}</small></div><div class="r">${usd(x.usdCents)} <button class="del" data-rmx="${esc(x.id)}" aria-label="Quitar regalo">✕</button></div></div>`).join('')||'<p class="empty">Todavía ninguno.</p>'}
  ${expenseForm()}`:''}
  ${p&&p.n?`<h3>Historial de compras</h3>${p.list.map(i=>`<button class="item" data-inv="${esc(i.id)}"><div>${esc(i.number)}<small>${fdate(i.date)}${shipOf(i)?', envío '+esc(shipOf(i).number):''}</small></div><div class="r">${usd(calc(i).total)}<br>${chip(status(i))}</div></button>`).join('')}`:''}`;
  app.querySelectorAll('[data-inv]').forEach(b=>b.onclick=()=>go('inv',b.dataset.inv));
- if(id)bindExpenses(id);
+ if(id){bindExpenses(id);accessBox(c)}
  if($('#sumc'))$('#sumc').onclick=()=>go('summary',id);
  if($('#dok')){
   $('#dw').onchange=()=>$('#drbox').hidden=!inCup($('#dw').value);
@@ -1181,7 +1321,7 @@ V.client=id=>{
  $('#vip').onchange=e=>$('#vipbox').hidden=!e.target.checked;
  $('#back').onclick=back;
  $('#ok').onclick=()=>{
-  const data={id:id||uid(),name:$('#n').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
+  const data={...(c.portal?{portal:c.portal}:{}),id:id||uid(),name:$('#n').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
   if(!data.name)return toast('Escribe el nombre.');
   const i=db.clients.findIndex(x=>x.id===data.id);
   i<0?db.clients.push(data):db.clients[i]=data;
@@ -1612,6 +1752,7 @@ V.settings=()=>{
  <h3>Tiendas (USD)</h3>
  ${STORES.map(st=>`<div class="row">${rateBox('fee'+st,st+': envío'+(st==='Amazon'?'':' local'))}${rateBox('min'+st,st+': mínimo')}</div>`).join('')}
  <div class="actions"><button class="pri wide" id="ok">Guardar ajustes</button></div>
+ <h3>App de clientes</h3><div id="port"></div>
  <h3>Seguridad</h3><div id="sec"></div>
  <h3>Copia de seguridad</h3>
  <p>Tus datos viven solo en este teléfono. Haz una copia cada semana y envíatela por WhatsApp.</p>
@@ -1631,6 +1772,7 @@ V.settings=()=>{
  $('#exp').onclick=async()=>{if(await makeBackup())securityBox()};
  $('#dl').onclick=()=>{download(new Blob([JSON.stringify(db)],{type:'application/json'}),backupName()+'.json');write(BACKUP_KEY,today());toast('Copia guardada en Descargas.')};
  securityBox();
+ portalSettings();
  $('#goacc').onclick=()=>go('accounts');
  $('#imp').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
@@ -1649,6 +1791,10 @@ $('#bk').onclick=back;
 history.replaceState({v:view,n:0},'');
 render();
 lock();
+addEventListener('online',()=>syncSoon(500));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncSoon(500)});
+setInterval(sync,60000);
+syncSoon(1500);
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
 </script>
