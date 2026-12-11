@@ -69,6 +69,8 @@ button.item:active{transform:scale(.98);box-shadow:0 1px 4px rgba(40,32,10,.12)}
 .chip{display:inline-block;font-size:12px;font-weight:600;border-radius:20px;padding:2px 10px;background:rgba(255,255,255,.75);border:1px solid currentColor}
 .Pagada{color:var(--ok);background:rgba(33,107,58,.10)}.Pendiente{color:#7a5a00;background:var(--gold-soft)}.Parcial{color:#1d4f91;background:rgba(29,79,145,.09)}.Vencida{color:var(--bad);background:rgba(163,45,34,.09)}.Cancelada{color:#716f76;text-decoration:line-through}
 .line{padding:13px;margin-bottom:10px}
+.eq{display:block;margin:5px 2px 0;color:#7d6420;font-weight:600;font-variant-numeric:tabular-nums}
+.line label.chk{margin:0;flex:0 0 auto;color:var(--ink)}
 .sum{padding:14px 16px;margin-top:14px;font-variant-numeric:tabular-nums;background:linear-gradient(160deg,rgba(255,250,233,.9),rgba(248,235,196,.62))}
 .sum div{display:flex;justify-content:space-between;gap:10px;padding:2px 0}
 .note{background:var(--gold-soft);border:1px solid rgba(184,145,47,.25);border-radius:14px;padding:11px 13px;font-size:14px}
@@ -135,9 +137,11 @@ const ORDER=['Pedido tomado','Comprado en tienda','En la agencia (Miami)','En ca
 const OLD_ORDER={'Recibido':'Pedido tomado','Comprado':'Comprado en tienda','En Islago (Miami)':'En la agencia (Miami)'};
 const SHIP={air:'Aéreo Estándar',sea:'Marítimo'};
 const GIFTS=['Recarga móvil','Artículo personalizado','Dulces','Otro regalo','Otro gasto'];
+const STORES=['Amazon','Shein','Temu'];
+const STORE_DEF={feeAmazon:'6.99',feeShein:'2.99',feeTemu:'2.99',minAmazon:'',minShein:'29',minTemu:'20'};
 const RATES={air:'6.00',sea:'3.50',airCost:'2.60',seaCost:'1.79',vipAir:'',vipSea:''};
-const DEF={name:"Scandell's Store",phone:'',logo:'',rate:'',next:1,nextShip:1,delivery:'',...RATES};
-const blank=()=>({s:{...DEF},clients:[],invoices:[],accounts:{},expenses:[],lots:[]});
+const DEF={name:"Scandell's Store",phone:'',logo:'',rate:'',next:1,nextShip:1,deliveryCup:'',...RATES,...STORE_DEF};
+const blank=()=>({s:{...DEF},clients:[],invoices:[],accounts:{},expenses:[],lots:[],buys:[]});
 /* adapta datos guardados con versiones anteriores */
 function upgrade(){
  for(const i of db.invoices){
@@ -167,25 +171,75 @@ function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeou
 /* 0.50 USD por unidad hasta 5 USD; 10 % por encima */
 const autoTax=items=>items.reduce((a,i)=>{const p=cents(i.price);return a+(p?Math.round(num(i.qty)*Math.max(50,Math.round(p*.1))):0)},0);
 const isShip=i=>i.kind==='envio';
+/* el Delivery se fija en CUP; las facturas antiguas lo tienen en USD */
+const cupNum=v=>num(String(v??'').replace(/[.,\s](?=\d{3}(\D|$))/g,''));
+const toUsd=(v,rate)=>num(rate)?Math.round(cupNum(v)/num(rate)*100):0;
+const feeUsd=i=>!i.delivery?0:i.deliveryFeeCup!==undefined?toUsd(i.deliveryFeeCup,i.rate):cents(i.deliveryFee);
+const courierUsd=i=>!i.delivery?0:i.deliveryCostCup!==undefined?toUsd(i.deliveryCostCup,i.rate):cents(i.deliveryCost);
+const cupText=n=>Math.round(n).toLocaleString('en-US')+' CUP';
+/* total en CUP sin que la conversión altere la tarifa de Delivery */
+function totalCup(i){
+ const t=calc(i),exact=isShip(i)&&i.delivery&&i.deliveryFeeCup!==undefined;
+ return exact?(t.total-t.ship)/100*num(i.rate)+cupNum(i.deliveryFeeCup):t.total/100*num(i.rate);
+}
+const dueCup=i=>{const t=calc(i);return t.paid?t.due/100*num(i.rate):totalCup(i)};
+const feeText=i=>isShip(i)&&i.deliveryFeeCup!==undefined?`${cupText(cupNum(i.deliveryFeeCup))} (${usd(calc(i).ship)})`:usd(calc(i).ship);
 /* peso en centésimas de libra para no arrastrar errores de redondeo */
 const byWeight=(w,rate)=>Math.round(Math.round(num(w)*100)*cents(rate)/100);
+const names=l=>l.map(i=>i.desc.trim()||'artículo').join(', ');
+/* envío que cobra cada tienda: local (ya en Miami) o por no llegar al mínimo */
+function feeLines(inv){
+ const out=[];
+ if(isShip(inv))return out;
+ for(const st of STORES){
+  const mine=inv.items.filter(i=>i.store===st),v=(inv.storeFees||{})[st]||{};
+  const local=mine.filter(i=>i.local),rest=mine.filter(i=>!i.local);
+  if(local.length){const c=cents(v.local??db.s['fee'+st]);if(c)out.push({label:st==='Amazon'?'Envío Amazon':'Envío local '+st,detail:names(local),cents:c})}
+  if(rest.length&&cents(v.min))out.push({label:`Envío ${st} (bajo el mínimo)`,detail:names(rest),cents:cents(v.min)});
+ }
+ return out;
+}
 function calc(inv){
  const sub=isShip(inv)?byWeight(inv.weight,inv.priceLb):inv.items.reduce((a,i)=>a+Math.round(num(i.qty)*cents(i.price)),0);
  const disc=Math.min(cents(inv.discount),sub);
  const tax=isShip(inv)?0:inv.taxManual?cents(inv.tax):autoTax(inv.items);
- const ship=isShip(inv)?(inv.delivery?cents(inv.deliveryFee):0):cents(inv.ship);
- const total=sub-disc+tax+ship;
+ const ship=isShip(inv)?feeUsd(inv):cents(inv.ship);
+ const fees=feeLines(inv),stores=fees.reduce((a,f)=>a+f.cents,0);
+ const total=sub-disc+tax+ship+stores;
  const paid=(inv.payments||[]).reduce((a,p)=>a+p.usdCents,0);
- return {sub,disc,tax,ship,total,paid,due:Math.max(total-paid,0)};
+ return {sub,disc,tax,ship,fees,total,paid,due:Math.max(total-paid,0)};
 }
 const has=v=>v!==undefined&&String(v).trim()!=='';
+const lineSum=l=>l.reduce((a,i)=>a+Math.round(num(i.qty)*cents(i.price)),0);
+const storesOf=o=>[...new Set(o.items.map(i=>i.store).filter(Boolean))];
+/* reparte lo pagado en una compra según lo que lleva cada pedido de esa tienda */
+function buyShare(b,o){
+ const list=db.invoices.filter(i=>b.orderIds.includes(i.id)&&!i.cancelled);
+ const weight=i=>lineSum(i.items.filter(x=>x.store===b.store))||lineSum(i.items);
+ const all=list.reduce((a,i)=>a+weight(i),0);
+ let used=0,sum=0;
+ for(const i of list){
+  sum+=weight(i);
+  const upTo=all?Math.round(b.usdCents*sum/all):0;
+  if(i.id===o.id)return upTo-used;
+  used=upTo;
+ }
+ return 0;
+}
+function storeCost(o){
+ const mine=db.buys.filter(b=>b.orderIds.includes(o.id));
+ if(!mine.length)return {shared:false,known:has(o.costStore),cents:cents(o.costStore),missing:[]};
+ const missing=storesOf(o).filter(st=>!mine.some(b=>b.store===st));
+ return {shared:true,known:!missing.length,cents:mine.reduce((a,b)=>a+buyShare(b,o),0),missing};
+}
 /* costos y ganancia: privados, nunca salen en la factura */
 function money(inv){
  const t=calc(inv);
- const store=isShip(inv)?0:cents(inv.costStore);
+ const sc=isShip(inv)?null:storeCost(inv);
+ const store=sc?sc.cents:0;
  const agency=isShip(inv)?byWeight(inv.weight,inv.costLb):0;
- const courier=isShip(inv)&&inv.delivery?cents(inv.deliveryCost):0;
- const known=isShip(inv)||has(inv.costStore);
+ const courier=isShip(inv)?courierUsd(inv):0;
+ const known=!sc||sc.known;
  return {total:t.total,store,agency,courier,known,profit:t.total-store-agency-courier,real:t.total>0&&t.due===0};
 }
 const orderOf=inv=>isShip(inv)?db.invoices.find(i=>i.id===inv.orderId):inv;
@@ -243,7 +297,7 @@ function render(){
  $('#bk').hidden=view[0]==='menu';
  $('#hname').textContent=db.s.name;
  $('#hlogo').src=db.s.logo||'icon-192.png';
- const tab={menu:'menu',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'accounts',settings:'settings'}[view[0]];
+ const tab={menu:'menu',buys:'profit',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'accounts',settings:'settings'}[view[0]];
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.go===tab));
  V[view[0]](view[1]);
 }
@@ -325,8 +379,10 @@ V.shipedit=({orderId,id})=>{
  const price=m=>c.vip?(has(c[m+'Price'])?c[m+'Price']:has(db.s[m==='air'?'vipAir':'vipSea'])?db.s[m==='air'?'vipAir':'vipSea']:db.s[m]):db.s[m];
  const key='ship:'+(id||orderId);
  if(!draft||draft._for!==key){
-  draft=old?JSON.parse(JSON.stringify(old)):{kind:'envio',orderId,clientId:order.clientId,date:today(),dueDate:'',method:'air',weight:'',priceLb:price('air'),costLb:db.s.airCost,delivery:false,deliveryFee:db.s.delivery,deliveryCost:'',discount:'',rate:db.s.rate,note:'',showAccounts:true,items:[],payments:[]};
+  draft=old?JSON.parse(JSON.stringify(old)):{kind:'envio',orderId,clientId:order.clientId,date:today(),dueDate:'',method:'air',weight:'',priceLb:price('air'),costLb:db.s.airCost,delivery:false,deliveryFeeCup:db.s.deliveryCup,deliveryCostCup:'',discount:'',rate:db.s.rate,note:'',showAccounts:true,items:[],payments:[]};
   draft._for=key;
+  /* convierte a CUP el Delivery de facturas antiguas */
+  for(const k of ['deliveryFee','deliveryCost'])if(draft[k+'Cup']===undefined){draft[k+'Cup']=num(draft[k])?String(Math.round(num(draft[k])*num(draft.rate))):'';delete draft[k]}
   draft.arrived=(order&&order.order&&order.order.arrived)||today();
  }
  const d=draft;
@@ -339,7 +395,7 @@ V.shipedit=({orderId,id})=>{
  ${f('weight','Peso del paquete (lb)')}
  <div class="row">${f('priceLb','Cobras por lb (USD)')}${f('costLb','Agencia cobra por lb')}</div>
  <label><input type="checkbox" id="dv" ${d.delivery?'checked':''}>El cliente pide Delivery</label>
- <div class="row" id="dvbox">${f('deliveryFee','Tarifa al cliente (USD)')}${f('deliveryCost','Pagas al mensajero (opcional)')}</div>
+ <div class="row" id="dvbox"><div>${f('deliveryFeeCup','Tarifa al cliente (CUP)')}<small class="eq" id="eqf"></small></div><div>${f('deliveryCostCup','Pagas al mensajero (CUP)')}<small class="eq" id="eqc"></small></div></div>
  <div class="row">${f('discount','Descuento o cupón')}${f('rate','Tasa CUP por USD')}</div>
  ${f('dueDate','Vence (opcional)','date')}
  <label for="note">Nota para el cliente (opcional)</label><textarea id="note" data-k="note" rows="2">${esc(d.note)}</textarea>
@@ -350,7 +406,9 @@ V.shipedit=({orderId,id})=>{
   const t=calc(d),m=money(d),n=days(order&&order.date,d.arrived);
   $('#delay').textContent=n===null?'Sin fecha de recibido.':n<0?'La fecha de recibido es anterior al pedido.':`El pedido demoró ${dayText(n)}.`;
   $('#dvbox').hidden=!d.delivery;
-  $('#sum').innerHTML=`<div><b>Total</b><b>${usd(t.total)}</b></div>${num(d.rate)?`<div><span>En CUP</span><span>${cup(t.total,d.rate)}</span></div>`:''}<div><span>Tu ganancia (solo tú la ves)</span><span>${signed(m.profit)}</span></div>`;
+  const eq=v=>cupNum(v)&&num(d.rate)?'≈ '+usd(toUsd(v,d.rate)):'';
+  $('#eqf').textContent=eq(d.deliveryFeeCup);$('#eqc').textContent=eq(d.deliveryCostCup);
+  $('#sum').innerHTML=`<div><b>Total</b><b>${usd(t.total)}</b></div>${num(d.rate)?`<div><span>En CUP</span><span>${cupText(totalCup(d))}</span></div>`:''}<div><span>Tu ganancia (solo tú la ves)</span><span>${signed(m.profit)}</span></div>`;
  };
  sum();
  app.querySelectorAll('[data-k]').forEach(e=>e.oninput=()=>{d[e.dataset.k]=e.value;sum()});
@@ -362,7 +420,7 @@ V.shipedit=({orderId,id})=>{
   if(!num(d.weight))return toast('Escribe el peso del paquete.');
   if(!/^\d*([.,]\d{0,2})?$/.test(String(d.weight).trim()))return toast('El peso admite hasta dos decimales, por ejemplo 3.25.');
   if(!num(d.priceLb)||!num(d.costLb))return toast('Faltan las tarifas por libra.');
-  if(d.delivery&&!num(d.deliveryFee))return toast('Escribe la tarifa del Delivery.');
+  if(d.delivery&&!cupNum(d.deliveryFeeCup))return toast('Escribe la tarifa del Delivery.');
   if(!num(d.rate))return toast('Escribe la tasa de cambio de hoy.');
   if(old&&calc(d).total<calc(d).paid)return toast('El total no puede ser menor que lo ya pagado.');
   const inv={...d};delete inv._for;delete inv.arrived;
@@ -372,7 +430,7 @@ V.shipedit=({orderId,id})=>{
    o.arrived=d.arrived;
    if(d.arrived&&ORDER.indexOf(o.status)<4)o.status=ORDER[4];
   }
-  db.s.rate=d.rate;if(d.delivery)db.s.delivery=d.deliveryFee;
+  db.s.rate=d.rate;if(d.delivery)db.s.deliveryCup=d.deliveryFeeCup;
   if(old)db.invoices[db.invoices.indexOf(old)]=inv;
   else{inv.id=uid();inv.number='E-'+String(db.s.nextShip++).padStart(4,'0');db.invoices.push(inv)}
   if(save()){draft=null;old?back():swap('inv',inv.id)}
@@ -397,28 +455,52 @@ V.edit=id=>{
  <h3>Artículos</h3>
  <div id="items">${d.items.map((it,n)=>`<div class="line" data-n="${n}">
   <input data-i="desc" aria-label="Artículo" placeholder="Artículo" value="${esc(it.desc)}">
+  <div class="row" style="margin-top:8px;align-items:center">
+   <select data-i="store" aria-label="Tienda">${['',...STORES,'Otra'].map(st=>`<option value="${st}" ${st===(it.store||'')?'selected':''}>${st||'Tienda'}</option>`).join('')}</select>
+   <label class="chk" ${STORES.includes(it.store)?'':'hidden'}><input type="checkbox" data-i="local" ${it.local?'checked':''}>${it.store==='Amazon'?'Cobra envío':'Envío local'}</label>
+  </div>
   <div class="row" style="margin-top:8px">
    <input data-i="qty" aria-label="Cantidad" placeholder="Cant." inputmode="decimal" value="${esc(it.qty)}">
    <input data-i="price" aria-label="Precio unitario en USD" placeholder="Precio USD" inputmode="decimal" value="${esc(it.price)}" style="flex:2">
    <button class="del" data-rm="${n}" aria-label="Quitar artículo" style="flex:0">✕</button>
   </div></div>`).join('')}</div>
  <button id="addi">+ Añadir artículo</button>
+ <div id="fees"></div>
  <h3>Cargos y descuento (USD)</h3>
  <label for="tax">Taxes (0.50 hasta 5 USD, 10 % por encima)</label>
  <div class="row"><input id="tax" inputmode="decimal" value="${esc(d.taxManual?d.tax:'')}"><button id="auto" style="flex:0 0 auto">Automático</button></div>
  <div class="row">${field('discount','Descuento o cupón','text',dec)}${num(d.ship)?field('ship','Envío local','text',dec):''}</div>
  ${field('rate','Tasa de cambio (CUP por 1 USD)','text',dec)}
- ${field('costStore','Lo que te cobra la tienda (privado, puedes ponerlo luego)','text',dec)}
+ ${old&&storeCost(old).shared?'':field('costStore','Lo que te cobra la tienda (privado; o regístralo en Compras en tienda)','text',dec)}
  <label for="note">Nota para el cliente (opcional)</label><textarea id="note" data-k="note" rows="2">${esc(d.note)}</textarea>
  <label><input type="checkbox" id="sa" ${d.showAccounts?'checked':''}>Incluir mis datos de pago en la factura</label>
  <div class="sum" id="sum"></div>
  <div class="actions"><button id="cancel">Volver</button><button class="pri" id="ok">Guardar factura</button></div>`;
- const sum=()=>{const t=calc(d);if(!d.taxManual)$('#tax').value=(t.tax/100).toFixed(2);$('#sum').innerHTML=`<div><span>Subtotal</span><span>${usd(t.sub)}</span></div><div><span>Taxes${d.taxManual?' (ajustado)':''}</span><span>${usd(t.tax)}</span></div><div><b>Total</b><b>${usd(t.total)}</b></div>${num(d.rate)?`<div><span>En CUP</span><span>${cup(t.total,d.rate)}</span></div>`:''}`};
+ const sum=()=>{const t=calc(d);if(!d.taxManual)$('#tax').value=(t.tax/100).toFixed(2);$('#sum').innerHTML=`<div><span>Subtotal</span><span>${usd(t.sub)}</span></div><div><span>Taxes${d.taxManual?' (ajustado)':''}</span><span>${usd(t.tax)}</span></div>${t.fees.map(f=>`<div><span>${f.label}</span><span>${usd(f.cents)}</span></div>`).join('')}<div><b>Total</b><b>${usd(t.total)}</b></div>${num(d.rate)?`<div><span>En CUP</span><span>${cup(t.total,d.rate)}</span></div>`:''}`};
  sum();
  app.querySelectorAll('[data-k]').forEach(e=>e.oninput=()=>{d[e.dataset.k]=e.value;sum()});
- app.querySelectorAll('[data-i]').forEach(e=>e.oninput=()=>{d.items[e.closest('.line').dataset.n][e.dataset.i]=e.value;sum()});
+ const fees=()=>{
+  const rows=[];
+  for(const st of STORES){
+   const mine=d.items.filter(i=>i.store===st);if(!mine.length)continue;
+   const v=(d.storeFees||{})[st]||{},rest=mine.filter(i=>!i.local),min=cents(db.s['min'+st]),got=lineSum(rest);
+   rows.push(`<div class="line"><b>${st}</b>
+    ${mine.some(i=>i.local)?`<label for="fl_${st}">Envío local (USD)</label><input id="fl_${st}" data-fee="${st}:local" inputmode="decimal" value="${esc(v.local??db.s['fee'+st])}">`:''}
+    ${rest.length?`<label for="fm_${st}">Envío por no llegar al mínimo (solo si compras este pedido solo)</label><input id="fm_${st}" data-fee="${st}:min" inputmode="decimal" value="${esc(v.min)}">`:''}
+    ${rest.length&&min&&got<min?`<small class="eq">Este cliente lleva ${usd(got)}; el mínimo es ${usd(min)}.</small>`:''}</div>`);
+  }
+  $('#fees').innerHTML=rows.length?'<h3>Envío de las tiendas</h3>'+rows.join(''):'';
+  app.querySelectorAll('[data-fee]').forEach(e=>e.oninput=()=>{const [st,k]=e.dataset.fee.split(':');d.storeFees=d.storeFees||{};(d.storeFees[st]=d.storeFees[st]||{})[k]=e.value;sum()});
+ };
+ fees();
+ app.querySelectorAll('[data-i]').forEach(e=>e.oninput=()=>{
+  const k=e.dataset.i,it=d.items[e.closest('.line').dataset.n];
+  it[k]=e.type==='checkbox'?e.checked:e.value;
+  if(k==='store'){if(!STORES.includes(it.store))it.local=false;return render()}
+  fees();sum();
+ });
  app.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{d.items.splice(+b.dataset.rm,1);if(!d.items.length)d.items.push({desc:'',qty:'1',price:''});render()});
- $('#addi').onclick=()=>{d.items.push({desc:'',qty:'1',price:''});render()};
+ $('#addi').onclick=()=>{d.items.push({desc:'',qty:'1',price:'',store:(d.items[d.items.length-1]||{}).store||''});render()};
  $('#tax').oninput=e=>{d.taxManual=true;d.tax=e.target.value;sum()};
  $('#auto').onclick=()=>{d.taxManual=false;d.tax='';sum()};
  $('#cl').onchange=e=>d.clientId=e.target.value;
@@ -434,6 +516,10 @@ V.edit=id=>{
   if(old&&calc({...d,items}).total<calc(d).paid)return toast('El total no puede ser menor que lo ya pagado.');
   const inv={...d,items};delete inv._for;
   if(!inv.taxManual)inv.tax=(autoTax(items)/100).toFixed(2);
+  /* fija la tarifa usada para que cambiar Ajustes no altere facturas hechas */
+  const used={};
+  for(const st of storesOf(inv)){if(!STORES.includes(st))continue;const v=(d.storeFees||{})[st]||{};used[st]={local:v.local??db.s['fee'+st],min:v.min||''}}
+  inv.storeFees=used;
   const c=db.clients.find(c=>c.id===d.clientId);
   if(c)inv.client={name:c.name,phone:c.phone,address:c.address,email:c.email};
   db.s.rate=d.rate;
@@ -552,7 +638,8 @@ function drawInvoice(inv,logo){
    row('Subtotal',usd(t.sub));
    if(t.disc)row('Descuento','-'+usd(t.disc));
    if(!ship)row('Taxes',usd(t.tax));
-   if(t.ship)row(ship?'Delivery':'Envío local',usd(t.ship));
+   if(t.ship)row(ship?'Delivery':'Envío local',feeText(inv));
+   for(const f of t.fees){row(f.label,usd(f.cents));y+=4;block('Por: '+f.detail,L,R-L-240,23,'#8b8990')}
    y+=28;
   });
 
@@ -560,12 +647,12 @@ function drawInvoice(inv,logo){
   panel(tt,160,grad(M,tt,W-M,tt+160,'#37343f','#141318'),'rgba(230,200,117,.7)');
   text('TOTAL',L,tt+94,34,700,'#fff');
   text(usd(t.total),R,tt+84,58,700,'#e6c875','right');
-  text(cup(t.total,inv.rate),R,tt+132,30,400,'#d6d3dc','right');
+  text(cupText(totalCup(inv)),R,tt+132,30,400,'#d6d3dc','right');
   y=tt+160+26;
 
   if(t.paid&&!inv.cancelled)card('paid',top=>{
    y=top+10;row('Pagado',usd(t.paid));row('Resta',usd(t.due),32,700);
-   if(t.due){y+=40;text(cup(t.due,inv.rate),R,y,26,400,'#66646b','right')}
+   if(t.due){y+=40;text(cupText(dueCup(inv)),R,y,26,400,'#66646b','right')}
    y+=28;
   });
   y+=14;text('Tasa de cambio: 1 USD = '+num(inv.rate)+' CUP',W/2,y,24,400,'#66646b','center');y+=34;
@@ -624,9 +711,10 @@ function asText(inv){
   const n=o?days(o.date,o.order&&o.order.arrived):null;
   if(n!==null&&n>=0)lines.push(`*Demora:* ${dayText(n)}`);
  }else lines.push('*Artículos:*',...inv.items.map(i=>`• ${num(i.qty)} x ${i.desc}: ${usd(Math.round(num(i.qty)*cents(i.price)))}`),'',`*Subtotal:* ${usd(t.sub)}`,`*Taxes:* ${usd(t.tax)}`);
+ for(const f of t.fees)lines.push(`*${f.label}:* ${usd(f.cents)} (${f.detail})`);
  if(t.disc)lines.push(`*Descuento:* -${usd(t.disc)}`);
- if(t.ship)lines.push(`*${isShip(inv)?'Delivery':'Envío local'}:* ${usd(t.ship)}`);
- lines.push(`*Total:* ${usd(t.total)} / ${cup(t.total,inv.rate)}`);
+ if(t.ship)lines.push(`*${isShip(inv)?'Delivery':'Envío local'}:* ${feeText(inv)}`);
+ lines.push(`*Total:* ${usd(t.total)} / ${cupText(totalCup(inv))}`);
  if(t.paid)lines.push(`*Pagado:* ${usd(t.paid)}`,`*Resta:* ${usd(t.due)}`);
  lines.push(`*Estado:* ${status(inv)==='Parcial'?'Pago parcial':status(inv)}`);
  return lines.join('\n');
@@ -666,7 +754,7 @@ V.inv=async id=>{
   <label for="pa" id="pal">Monto en USD</label><input id="pa" inputmode="decimal">
   <div class="actions"><button id="addp">Registrar pago parcial</button><button class="pri" id="full">Marcar como pagada</button></div>`:''}
  <h3>Tu ganancia (privado)</h3>
- ${isShip(inv)?'':`<label for="cs">Lo que te cobró la tienda (USD)</label><input id="cs" inputmode="decimal" value="${esc(inv.costStore)}">`}
+ ${isShip(inv)?'':storeCost(inv).shared?`<p>Tu parte en las compras en tienda: ${usd(storeCost(inv).cents)}</p>`:`<label for="cs">Lo que te cobró la tienda (USD)</label><input id="cs" inputmode="decimal" value="${esc(inv.costStore)}">`}
  <p class="note" id="gain"></p>
  ${ord?`<div class="actions">${isShip(inv)?`<button class="wide" id="goo">Ver pedido ${esc(ord.number)}</button>`:sh?`<button class="wide" id="gos">Ver factura de envío ${esc(sh.number)}</button>`:inv.cancelled?'':'<button class="gold wide" id="mks">Crear factura de envío</button>'}</div>`:''}
  ${ord?`<h3>Seguimiento del pedido</h3>
@@ -698,10 +786,10 @@ V.inv=async id=>{
    if(!c_)return toast('El monto es demasiado pequeño.');
    pay(c_,$('#pm').value,a,isCup()?'CUP':'USD');
   };
-  $('#full').onclick=()=>{const due=calc(inv).due;pay(due,$('#pm').value,isCup()?due/100*num(inv.rate):due/100,isCup()?'CUP':'USD')};
+  $('#full').onclick=()=>{const due=calc(inv).due;pay(due,$('#pm').value,isCup()?dueCup(inv):due/100,isCup()?'CUP':'USD')};
  }
  app.querySelectorAll('[data-rmp]').forEach(b=>b.onclick=()=>sure(b,()=>{inv.payments.splice(+b.dataset.rmp,1);save();render()}));
- const gain=()=>{const g=money(inv);$('#gain').textContent=inv.cancelled?'Factura cancelada: no cuenta.':!g.known?'Escribe lo que te cobró la tienda para calcular la ganancia.':`${g.real?'Ganancia real':'Ganancia estimada (se vuelve real al cobrar todo)'}: ${signed(g.profit)}`};
+ const gain=()=>{const g=money(inv);$('#gain').textContent=inv.cancelled?'Factura cancelada: no cuenta.':!g.known?(storeCost(inv).missing.length?`Falta registrar la compra en ${storeCost(inv).missing.join(' y ')}.`:'Escribe lo que te cobró la tienda para calcular la ganancia.'):`${g.real?'Ganancia real':'Ganancia estimada (se vuelve real al cobrar todo)'}: ${signed(g.profit)}`};
  gain();
  if($('#cs'))$('#cs').oninput=e=>{inv.costStore=e.target.value;save();gain()};
  if($('#goo'))$('#goo').onclick=()=>go('inv',ord.id);
@@ -840,13 +928,13 @@ V.profit=()=>{
  }).filter(x=>x.g).sort((a,b)=>b.g-a.g);
  const general=db.expenses.filter(x=>!x.clientId&&match(x.date));
  app.innerHTML=`<h2>Ganancias</h2>
- <div class="actions"><button class="gold wide" id="ag">Pagos a la agencia</button></div>
+ <div class="actions"><button class="gold" id="bs">Compras en tienda</button><button class="gold" id="ag">Pagos a la agencia</button></div>
  <label for="per">Período</label><select id="per">${options.map(m=>`<option value="${esc(m)}" ${m===period?'selected':''}>${esc(monthName(m))}</option>`).join('')}<option value="all" ${period==='all'?'selected':''}>Todo</option></select>
  <div class="totals" style="margin-top:10px">
   <div class="tot main"><span>Ganancia neta real</span><b>${signed(r.net)}</b><small>facturas cobradas, menos gastos</small></div>
   <div class="tot"><span>Estimada por cobrar</span><b>${signed(r.est)}</b><small>aún no es tuya</small></div>
  </div>
- ${r.missing?`<p class="note">${r.missing} factura(s) de pedido sin el costo de la tienda. No cuentan hasta que lo escribas.</p>`:''}
+ ${r.missing?`<p class="note">${r.missing} factura(s) de pedido sin el costo de la tienda. No cuentan hasta que lo escribas o registres la compra.</p>`:''}
  <h3>Cómo se calcula</h3>
  <div class="sum">${line('Cobraste',usd(r.paid))}${line('Tienda',signed(-r.store))}${line('Agencia',signed(-r.agency))}${line('Ajuste de agencia',signed(-r.adjust))}${line('Mensajero',signed(-r.courier))}${line('Regalos y gastos',signed(-r.gifts))}<div><b>Ganancia neta</b><b>${signed(r.net)}</b></div></div>
  <div class="sum">${line('Ganado en facturas de Pedido',signed(r.pedido))}${line('Ganado en facturas de Envío',signed(r.envio))}</div>
@@ -863,11 +951,53 @@ V.profit=()=>{
  <p>Los regalos para un cliente se registran en su ficha.</p>
  ${expenseForm()}`;
  $('#ag').onclick=()=>go('agency');
+ $('#bs').onclick=()=>go('buys');
  $('#per').onchange=e=>{period=e.target.value;render()};
  app.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{period=b.dataset.m;render()});
  app.querySelectorAll('[data-inv]').forEach(b=>b.onclick=()=>go('inv',b.dataset.inv));
  bindExpenses('');
  $('#xt').value='Otro gasto';
+};
+
+let buyForm=null;
+V.buys=()=>{
+ const f=buyForm||(buyForm={store:'Shein',date:today(),total:'',tax:'',ship:'',note:'',ids:[]});
+ const free=db.invoices.filter(i=>!isShip(i)&&!i.cancelled&&(!storesOf(i).length||storesOf(i).includes(f.store))&&!db.buys.some(b=>b.store===f.store&&b.orderIds.includes(i.id))).reverse();
+ f.ids=f.ids.filter(id=>free.some(i=>i.id===id));
+ const box=(k,label,type='text')=>`<div><label for="b_${k}">${label}</label><input id="b_${k}" data-b="${k}" type="${type}" ${type==='text'&&k!=='note'?'inputmode="decimal"':''} value="${esc(f[k])}"></div>`;
+ app.innerHTML=`<h2>Compras en tienda</h2>
+ <p>Anota cada compra y marca los pedidos que incluye. Lo pagado se reparte entre ellos según lo que lleva cada uno.</p>
+ <div class="line">
+  <div class="row"><div><label for="bst">Tienda</label><select id="bst">${[...STORES,'Otra'].map(st=>`<option ${st===f.store?'selected':''}>${st}</option>`).join('')}</select></div>${box('date','Fecha','date')}</div>
+  ${box('total','Total que pagaste (USD)')}
+  <div class="row">${box('tax','De eso, taxes (opcional)')}${box('ship','De eso, envío (opcional)')}</div>
+  <h3>Pedidos incluidos</h3>
+  ${free.map(i=>{const mine=i.items.filter(x=>x.store===f.store);return `<label><input type="checkbox" data-o="${esc(i.id)}" ${f.ids.includes(i.id)?'checked':''}>${esc(cli(i).name)}, ${esc(i.number)}${mine.length?': '+usd(lineSum(mine)):''}</label>`}).join('')||'<p class="empty">No hay pedidos pendientes de esta tienda.</p>'}
+  <p class="note" id="minmsg" hidden></p>
+  ${box('note','Detalle (opcional)')}
+  <div class="actions"><button class="pri wide" id="bok">Registrar compra</button></div>
+ </div>
+ <h3>Compras registradas</h3>
+ ${db.buys.slice().reverse().map(b=>{const list=db.invoices.filter(i=>b.orderIds.includes(i.id)&&!i.cancelled);return `<div class="line"><b>${esc(b.store)}, ${fdate(b.date)}: ${usd(b.usdCents)}</b>
+  ${cents(b.tax)||cents(b.ship)?`<div>Taxes ${usd(cents(b.tax))}, envío ${usd(cents(b.ship))}</div>`:''}
+  ${list.map(i=>`<div>${esc(cli(i).name)} ${esc(i.number)}: ${usd(buyShare(b,i))}</div>`).join('')}<div>${esc(b.note)}</div>
+  <button class="del" data-rmb="${esc(b.id)}">Eliminar compra</button></div>`}).join('')||'<p class="empty">Todavía ninguna.</p>'}`;
+ const minimum=()=>{
+  const min=cents(db.s['min'+f.store]),got=lineSum(free.filter(i=>f.ids.includes(i.id)).flatMap(i=>i.items.filter(x=>x.store===f.store&&!x.local))),m=$('#minmsg');
+  m.hidden=!min||!f.ids.length;
+  m.textContent=got>=min?`Llegas al mínimo de ${f.store}: ${usd(got)} de ${usd(min)} sin contar envío local.`:`Te faltan ${usd(min-got)} para el mínimo de ${f.store} (llevas ${usd(got)} sin contar envío local).`;
+ };
+ minimum();
+ $('#bst').onchange=e=>{f.store=e.target.value;f.ids=[];render()};
+ app.querySelectorAll('[data-b]').forEach(e=>e.oninput=()=>f[e.dataset.b]=e.value);
+ app.querySelectorAll('[data-o]').forEach(e=>e.onchange=()=>{f.ids=[...app.querySelectorAll('[data-o]:checked')].map(x=>x.dataset.o);minimum()});
+ $('#bok').onclick=()=>{
+  if(!cents(f.total))return toast('Escribe cuánto pagaste.');
+  if(!f.ids.length)return toast('Marca al menos un pedido.');
+  db.buys.push({id:uid(),store:f.store,date:f.date||today(),usdCents:cents(f.total),tax:f.tax,ship:f.ship,note:f.note.trim(),orderIds:f.ids});
+  if(save()){buyForm=null;render()}
+ };
+ app.querySelectorAll('[data-rmb]').forEach(b=>b.onclick=()=>sure(b,()=>{db.buys=db.buys.filter(x=>x.id!==b.dataset.rmb);save();render()}));
 };
 
 /* diferencia entre lo pagado a la agencia y lo calculado con tus pesos */
@@ -929,7 +1059,9 @@ V.settings=()=>{
  <div class="row">${rateBox('air','Aéreo: cobras')}${rateBox('airCost','Aéreo: agencia')}</div>
  <div class="row">${rateBox('sea','Marítimo: cobras')}${rateBox('seaCost','Marítimo: agencia')}</div>
  <div class="row">${rateBox('vipAir','VIP aéreo')}${rateBox('vipSea','VIP marítimo')}</div>
- ${rateBox('delivery','Tarifa habitual de Delivery')}
+ ${rateBox('deliveryCup','Tarifa habitual de Delivery (CUP)')}
+ <h3>Tiendas (USD)</h3>
+ ${STORES.map(st=>`<div class="row">${rateBox('fee'+st,st+': envío'+(st==='Amazon'?'':' local'))}${rateBox('min'+st,st+': mínimo')}</div>`).join('')}
  <div class="actions"><button class="pri wide" id="ok">Guardar ajustes</button></div>
  <h3>Copia de seguridad</h3>
  <p>Tus datos viven solo en este teléfono. Haz una copia cada semana y envíatela por WhatsApp.</p>
