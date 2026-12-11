@@ -71,6 +71,13 @@ button.item:active{transform:scale(.98);box-shadow:0 1px 4px rgba(40,32,10,.12)}
 .line{padding:13px;margin-bottom:10px}
 .eq{display:block;margin:5px 2px 0;color:#7d6420;font-weight:600;font-variant-numeric:tabular-nums}
 .line label.chk{margin:0;flex:0 0 auto;color:var(--ink)}
+#lock{position:fixed;inset:0;z-index:30;overflow:auto;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:12px;padding:24px;background:linear-gradient(160deg,#37343f,#100f13);color:#fff;text-align:center}
+#lock img{width:76px;height:76px;object-fit:contain;border-radius:20px;background:#fff}
+#lock form{width:100%;max-width:280px;display:flex;flex-direction:column;gap:14px}
+#lock input{text-align:center;font-size:24px;letter-spacing:.3em}
+#lock p{margin:0;min-height:1.4em;color:#e6c875}
+#lock .link{background:none;border:0;box-shadow:none;color:#d6d3dc;text-decoration:underline;font-weight:400}
+.code{font:700 26px ui-monospace,monospace;letter-spacing:.14em;text-align:center}
 .sum{padding:14px 16px;margin-top:14px;font-variant-numeric:tabular-nums;background:linear-gradient(160deg,rgba(255,250,233,.9),rgba(248,235,196,.62))}
 .sum div{display:flex;justify-content:space-between;gap:10px;padding:2px 0}
 .note{background:var(--gold-soft);border:1px solid rgba(184,145,47,.25);border-radius:14px;padding:11px 13px;font-size:14px}
@@ -129,6 +136,7 @@ nav button.on{color:#1c1605;background:linear-gradient(180deg,#eed38a,#c79d37);b
 <button data-go="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>Ajustes</button>
 </nav>
 <div id="toast" role="status" hidden></div>
+<div id="lock" role="dialog" aria-modal="true" aria-label="Aplicación bloqueada" hidden></div>
 <script>
 'use strict';
 const KEY='scandell-v1';
@@ -260,6 +268,76 @@ const cli=inv=>inv.client||client(inv.clientId);
 const chip=s=>`<span class="chip ${s}">${s==='Parcial'?'Pago parcial':s}</span>`;
 const waPhone=p=>{const d=String(p||'').replace(/\D/g,'');return d.length===8?'53'+d:d};
 
+const PIN_KEY='scandell-pin',BACKUP_KEY='scandell-backup';
+const read=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const write=(k,v)=>{try{v===null?localStorage.removeItem(k):localStorage.setItem(k,v);return true}catch(e){return false}};
+const pinData=()=>{try{return JSON.parse(read(PIN_KEY))}catch(e){return null}};
+async function hash(salt,text){
+ const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+text));
+ return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+let fails=0,waitUntil=0;
+function setLocked(on){
+ $('#lock').hidden=!on;
+ document.querySelectorAll('header,main,nav').forEach(e=>e.inert=on);
+}
+function lock(recover=false){
+ if(!pinData())return;
+ setLocked(true);
+ $('#lock').innerHTML=`<img alt="" src="${esc(db.s.logo||'icon-192.png')}"><b style="font:700 22px Georgia,serif">${esc(db.s.name)}</b>
+ <form id="lf"><label for="li" style="color:#d6d3dc">${recover?'Código de recuperación':'Escribe tu PIN'}</label>
+ <input id="li" type="${recover?'text':'password'}" ${recover?'autocapitalize="characters"':'inputmode="numeric" maxlength="6"'} autocomplete="off">
+ <button class="gold">${recover?'Recuperar y quitar el PIN':'Entrar'}</button></form><p id="lm" role="alert"></p>
+ <button class="link" id="lr">${recover?'Volver al PIN':'Olvidé mi PIN'}</button>`;
+ $('#lr').onclick=()=>lock(!recover);
+ $('#lf').onsubmit=async e=>{
+  e.preventDefault();
+  if(Date.now()<waitUntil)return $('#lm').textContent=`Espera ${Math.ceil((waitUntil-Date.now())/1000)} segundos.`;
+  const d=pinData(),v=recover?$('#li').value.toUpperCase().replace(/[^A-Z0-9]/g,''):$('#li').value;
+  if(await hash(d.salt,v)===(recover?d.rec:d.pin)){
+   fails=0;if(recover){write(PIN_KEY,null);toast('PIN quitado. Crea uno nuevo en Ajustes.')}
+   setLocked(false);return;
+  }
+  $('#li').value='';
+  if(++fails>=5){fails=0;waitUntil=Date.now()+30000;$('#lm').textContent='Demasiados intentos. Espera 30 segundos.'}
+  else $('#lm').textContent=recover?'Código incorrecto.':'PIN incorrecto.';
+ };
+ $('#li').focus();
+}
+/* vuelve a pedir el PIN tras un minuto fuera de la app */
+let hiddenAt=0;
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)hiddenAt=Date.now();
+ else if(hiddenAt&&Date.now()-hiddenAt>60000&&$('#lock').hidden)lock();
+});
+function securityBox(){
+ const box=$('#sec');
+ if(pinData()){
+  box.innerHTML=`<p>El PIN está activado. Se pide al abrir la app y tras un minuto fuera de ella.</p>
+  <label for="po">PIN actual (para quitarlo o cambiarlo)</label><input id="po" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+  <div class="actions"><button class="del" id="poff">Quitar PIN</button><button id="pnow">Bloquear ahora</button></div>`;
+  $('#pnow').onclick=()=>lock();
+  $('#poff').onclick=async()=>{const d=pinData();if(await hash(d.salt,$('#po').value)!==d.pin)return toast('Ese no es tu PIN actual.');write(PIN_KEY,null);securityBox();toast('PIN quitado.')};
+  return;
+ }
+ box.innerHTML=`<p>Protege tus clientes y tus ganancias de miradas ajenas.</p>
+ <div class="row"><div><label for="p1">PIN (4 a 6 números)</label><input id="p1" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></div><div><label for="p2">Repítelo</label><input id="p2" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></div></div>
+ <div class="actions"><button class="pri wide" id="pon">Activar PIN</button></div>`;
+ $('#pon').onclick=()=>{
+  const a=$('#p1').value;
+  if(!/^\d{4,6}$/.test(a))return toast('El PIN debe tener de 4 a 6 números.');
+  if(a!==$('#p2').value)return toast('Los dos PIN no coinciden.');
+  const code=[...crypto.getRandomValues(new Uint8Array(8))].map(n=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n%32]).join('');
+  box.innerHTML=`<div class="line"><p>Anota este <b>código de recuperación</b> fuera de la app. Es la única forma de entrar si olvidas el PIN.</p><p class="code">${code}</p><div class="actions"><button class="gold wide" id="psave">Ya lo anoté, activar PIN</button></div></div>`;
+  $('#psave').onclick=async()=>{
+   const salt=uid()+uid();
+   if(!write(PIN_KEY,JSON.stringify({salt,pin:await hash(salt,a),rec:await hash(salt,code)})))return toast('No se pudo guardar el PIN.');
+   securityBox();toast('PIN activado.');
+  };
+ };
+}
+/* días desde la última copia; null si nunca se hizo */
+const backupAge=()=>read(BACKUP_KEY)?days(read(BACKUP_KEY),today()):null;
 let filter='Todas',kind='todas',query='',view=['menu'];
 /* cada pantalla es una entrada del historial, para que funcione el Atrás del móvil */
 let depth=0;
@@ -308,6 +386,7 @@ V.menu=()=>{
  const owed=db.invoices.filter(i=>!i.cancelled).reduce((a,i)=>a+calc(i).due,0);
  const n=(x,one,many)=>`${x} ${x===1?one:many}`;
  const tile=(go_,title,sub,cls='')=>`<button class="${cls}" data-to="${go_}"><i>${ICONS[go_]}</i><div><b>${title}</b><span>${sub}</span></div></button>`;
+ const age=backupAge(),remind=(db.invoices.length||db.clients.length)&&(age===null||age>=7);
  app.innerHTML=`<div class="menu">
  ${tile('new','Nueva factura','De pedido o de envío','gold')}
  ${tile('home','Facturas',`${n(db.invoices.length,'factura','facturas')}, por cobrar ${usd(owed)}`)}
@@ -316,6 +395,10 @@ V.menu=()=>{
  ${tile('accounts','Cuentas','Datos para que te paguen')}
  ${tile('settings','Ajustes','Negocio, logo y copia de seguridad')}
  </div>`;
+ if(remind){
+  app.insertAdjacentHTML('afterbegin',`<div class="note"><b>${age===null?'Aún no tienes copia de seguridad.':`Llevas ${age} días sin copia de seguridad.`}</b><div class="actions" style="margin:10px 0 0"><button class="gold wide" id="bnow">Hacer copia ahora</button></div></div>`);
+  $('#bnow').onclick=async()=>{if(await makeBackup())render()};
+ }
  app.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>{draft=null;go(b.dataset.to)});
 };
 
@@ -694,13 +777,21 @@ function makePdf(cv){
  return new Blob(parts,{type:'application/pdf'});
 }
 
+const backupName=()=>`copia-scandell-${today()}`;
+/* .txt porque Android no permite compartir archivos .json */
+async function makeBackup(){
+ const ok=await share(new Blob([JSON.stringify(db)],{type:'text/plain'}),backupName()+'.txt','','Copia de seguridad');
+ if(ok)write(BACKUP_KEY,today());
+ return ok;
+}
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}
 async function share(blob,name,text,title){
  const file=new File([blob],name,{type:blob.type});
  if(navigator.canShare&&navigator.canShare({files:[file]})){
-  try{await navigator.share({files:[file],text,title});return}catch(e){if(e.name==='AbortError')return}
+  try{await navigator.share({files:[file],text,title});return true}catch(e){if(e.name==='AbortError')return false}
  }
  download(blob,name);toast('Este navegador no permite compartir. El archivo se guardó en Descargas.');
+ return true;
 }
 
 function asText(inv){
@@ -1063,6 +1154,7 @@ V.settings=()=>{
  <h3>Tiendas (USD)</h3>
  ${STORES.map(st=>`<div class="row">${rateBox('fee'+st,st+': envío'+(st==='Amazon'?'':' local'))}${rateBox('min'+st,st+': mínimo')}</div>`).join('')}
  <div class="actions"><button class="pri wide" id="ok">Guardar ajustes</button></div>
+ <h3>Seguridad</h3><div id="sec"></div>
  <h3>Copia de seguridad</h3>
  <p>Tus datos viven solo en este teléfono. Haz una copia cada semana y envíatela por WhatsApp.</p>
  <div class="actions"><button id="exp">Compartir copia</button><button id="dl">Guardar copia</button></div>
@@ -1078,10 +1170,9 @@ V.settings=()=>{
   const old=s.logo;s.logo=cv.toDataURL('image/png');
   if(save()){$('#hlogo').src=s.logo;toast('Logo guardado.')}else s.logo=old;
  };
- const stamp=()=>`copia-scandell-${today()}`;
- /* .txt porque Android no permite compartir archivos .json */
- $('#exp').onclick=()=>share(new Blob([JSON.stringify(db)],{type:'text/plain'}),stamp()+'.txt','','Copia de seguridad');
- $('#dl').onclick=()=>{download(new Blob([JSON.stringify(db)],{type:'application/json'}),stamp()+'.json');toast('Copia guardada en Descargas.')};
+ $('#exp').onclick=async()=>{if(await makeBackup())securityBox()};
+ $('#dl').onclick=()=>{download(new Blob([JSON.stringify(db)],{type:'application/json'}),backupName()+'.json');write(BACKUP_KEY,today());toast('Copia guardada en Descargas.')};
+ securityBox();
  $('#imp').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   try{
@@ -1098,6 +1189,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{draft=null;go(
 $('#bk').onclick=back;
 history.replaceState({v:view,n:0},'');
 render();
+lock();
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
 </script>
