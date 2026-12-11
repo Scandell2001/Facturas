@@ -27,3 +27,10 @@ IMPORTANTE
 - Si borras los datos de Chrome o cambias de teléfono, pierdes las facturas.
   Haz copia cada semana (Ajustes > Compartir copia).
 - Para restaurar: descarga el archivo de la copia y elígelo en Ajustes.
+
+ACTUALIZAR A UNA VERSIÓN NUEVA (sin perder datos)
+1. Primero haz una copia de seguridad (Ajustes > Compartir copia).
+2. En tu mismo repositorio: "Add file" > "Upload files", sube los archivos
+   nuevos con los mismos nombres y confirma.
+3. Espera unos minutos, abre la app con internet, ciérrala y vuelve a abrirla.
+No desinstales la app ni borres los datos de Chrome.
