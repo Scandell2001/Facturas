@@ -15,6 +15,7 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif;padding-bottom:calc(80px + env(safe-area-inset-bottom,0px))}
 header{background:var(--ink);color:#fff;padding:calc(14px + env(safe-area-inset-top,0px)) 16px 14px;display:flex;align-items:center;gap:10px;border-bottom:3px solid var(--gold)}
 header img{width:36px;height:36px;object-fit:contain;border-radius:6px;background:#fff}
+#bk{background:none;border:0;color:#fff;font-size:26px;line-height:1;padding:6px 10px;margin:-4px 0 -4px -10px;min-width:44px;min-height:44px}
 header b{font:700 20px Georgia,serif}
 main{max-width:640px;margin:0 auto;padding:16px}
 h2{font:700 20px Georgia,serif;margin:4px 0 12px}
@@ -75,7 +76,7 @@ table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:ta
 </style>
 </head>
 <body>
-<header><img id="hlogo" alt="" src="icon-192.png"><b id="hname">Scandell's Store</b></header>
+<header><button id="bk" aria-label="Atrás" hidden>←</button><img id="hlogo" alt="" src="icon-192.png"><b id="hname">Scandell's Store</b></header>
 <main id="app"></main>
 <nav>
 <button data-go="menu">Inicio</button>
@@ -166,8 +167,18 @@ const chip=s=>`<span class="chip ${s}">${s==='Parcial'?'Pago parcial':s}</span>`
 const waPhone=p=>{const d=String(p||'').replace(/\D/g,'');return d.length===8?'53'+d:d};
 
 let filter='Todas',kind='todas',query='',view=['menu'];
-function go(...v){view=v;render();scrollTo(0,0)}
+/* cada pantalla es una entrada del historial, para que funcione el Atrás del móvil */
+let depth=0;
+const show=()=>{render();scrollTo(0,0)};
+function go(...v){
+ if(JSON.stringify(v)!==JSON.stringify(view)){view=v;history.pushState({v,n:++depth},'')}
+ show();
+}
+function swap(...v){view=v;history.replaceState({v,n:depth},'');show()}
+function back(){depth?history.back():swap('menu')}
+addEventListener('popstate',e=>{const st=e.state||{v:['menu'],n:0};view=st.v;depth=st.n;show()});
 function render(){
+ $('#bk').hidden=view[0]==='menu';
  $('#hname').textContent=db.s.name;
  $('#hlogo').src=db.s.logo||'icon-192.png';
  const tab={menu:'menu',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'accounts',settings:'settings'}[view[0]];
@@ -238,15 +249,15 @@ V.new=()=>{
  <p>Artículos y taxes, al tomar el pedido.</p>
  <h3>Factura de Envío</h3><p>Se cobra por el peso. Elige el pedido que llegó:</p>
  ${open.map(i=>`<button class="item" data-o="${esc(i.id)}"><div>${esc(cli(i).name)}<small>${esc(i.number)}, ${fdate(i.date)}</small></div><div class="r">${usd(calc(i).total)}</div></button>`).join('')||'<p class="empty">No hay pedidos pendientes de factura de envío.</p>'}`;
- $('#np').onclick=()=>{draft=null;go('edit')};
+ $('#np').onclick=()=>{draft=null;swap('edit')};
  app.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>newShip(b.dataset.o));
 };
-function newShip(orderId){draft=null;go('shipedit',{orderId})}
+function newShip(orderId){draft=null;(view[0]==='new'?swap:go)('shipedit',{orderId})}
 
 V.shipedit=({orderId,id})=>{
  const old=db.invoices.find(i=>i.id===id);
  const order=db.invoices.find(i=>i.id===(old?old.orderId:orderId));
- if(!order&&!old)return go('home');
+ if(!order&&!old)return swap('home');
  const c=order?(db.clients.find(x=>x.id===order.clientId)||cli(order)):cli(old);
  const price=m=>c.vip?(has(c[m+'Price'])?c[m+'Price']:has(db.s[m==='air'?'vipAir':'vipSea'])?db.s[m==='air'?'vipAir':'vipSea']:db.s[m]):db.s[m];
  const key='ship:'+(id||orderId);
@@ -283,7 +294,7 @@ V.shipedit=({orderId,id})=>{
  $('#mt').onchange=e=>{d.method=e.target.value;d.priceLb=price(d.method);d.costLb=db.s[d.method+'Cost'];render()};
  $('#dv').onchange=e=>{d.delivery=e.target.checked;sum()};
  $('#sa').onchange=e=>d.showAccounts=e.target.checked;
- $('#cancel').onclick=()=>{draft=null;old?go('inv',old.id):go('inv',order.id)};
+ $('#cancel').onclick=()=>{draft=null;back()};
  $('#ok').onclick=()=>{
   if(!num(d.weight))return toast('Escribe el peso del paquete.');
   if(!/^\d*([.,]\d{0,2})?$/.test(String(d.weight).trim()))return toast('El peso admite hasta dos decimales, por ejemplo 3.25.');
@@ -301,7 +312,7 @@ V.shipedit=({orderId,id})=>{
   db.s.rate=d.rate;if(d.delivery)db.s.delivery=d.deliveryFee;
   if(old)db.invoices[db.invoices.indexOf(old)]=inv;
   else{inv.id=uid();inv.number='E-'+String(db.s.nextShip++).padStart(4,'0');db.invoices.push(inv)}
-  if(save()){draft=null;go('inv',inv.id)}
+  if(save()){draft=null;old?back():swap('inv',inv.id)}
  };
 };
 
@@ -350,7 +361,7 @@ V.edit=id=>{
  $('#cl').onchange=e=>d.clientId=e.target.value;
  $('#sa').onchange=e=>d.showAccounts=e.target.checked;
  $('#addc').onclick=()=>{backTo=view.slice();go('client')};
- $('#cancel').onclick=()=>{draft=null;old?go('inv',old.id):go('home')};
+ $('#cancel').onclick=()=>{draft=null;back()};
  $('#ok').onclick=()=>{
   const items=d.items.filter(i=>i.desc.trim()||num(i.price));
   if(!d.clientId)return toast('Elige un cliente.');
@@ -365,7 +376,7 @@ V.edit=id=>{
   db.s.rate=d.rate;
   if(old)db.invoices[db.invoices.indexOf(old)]=inv;
   else{inv.id=uid();inv.number='F-'+String(db.s.next++).padStart(4,'0');db.invoices.push(inv)}
-  if(save()){draft=null;go('inv',inv.id)}
+  if(save()){draft=null;old?back():swap('inv',inv.id)}
  };
 };
 
@@ -511,7 +522,8 @@ const loadImg=src=>new Promise(r=>{if(!src)return r(null);const i=new Image();i.
 
 V.inv=async id=>{
  const inv=db.invoices.find(i=>i.id===id);
- if(!inv)return go('home');
+ if(!inv)return swap('home');
+ if($('#ok'))app.innerHTML='<p class="empty">Preparando la factura…</p>';
  const logo=await loadImg(db.s.logo);
  if(view[0]!=='inv'||view[1]!==id)return;
  const t=calc(inv),c=cli(inv),st=status(inv);
@@ -596,7 +608,7 @@ V.inv=async id=>{
  };
  $('#rm').onclick=e=>{
   if(!isShip(inv)&&db.invoices.some(i=>i.orderId===inv.id))return toast('Primero elimina su factura de envío.');
-  sure(e.target,()=>{db.invoices.splice(db.invoices.indexOf(inv),1);save();go('home')});
+  sure(e.target,()=>{db.invoices.splice(db.invoices.indexOf(inv),1);save();back()});
  };
 };
 function sure(btn,fn){if(btn.dataset.sure)return fn();const t=btn.textContent;btn.dataset.sure=1;btn.textContent='¿Seguro?';setTimeout(()=>{delete btn.dataset.sure;btn.textContent=t},3000)}
@@ -625,6 +637,7 @@ V.clients=()=>{
 };
 let backTo=['clients'];
 V.client=id=>{
+ if(id&&!db.clients.some(x=>x.id===id))return swap('clients');
  const c=db.clients.find(c=>c.id===id)||{name:'',phone:'',address:'',email:''};
  const p=id?purchases(id):null;
  app.innerHTML=`<h2>${id?'Ficha del cliente':'Nuevo cliente'}</h2>
@@ -644,15 +657,15 @@ V.client=id=>{
  if(id)bindExpenses(id);
  $('#vipbox').hidden=!c.vip;
  $('#vip').onchange=e=>$('#vipbox').hidden=!e.target.checked;
- $('#back').onclick=()=>go(...backTo);
+ $('#back').onclick=back;
  $('#ok').onclick=()=>{
   const data={id:id||uid(),name:$('#n').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
   if(!data.name)return toast('Escribe el nombre.');
   const i=db.clients.findIndex(x=>x.id===data.id);
   i<0?db.clients.push(data):db.clients[i]=data;
-  if(save()){if(backTo[0]==='edit'&&draft)draft.clientId=data.id;go(...backTo)}
+  if(save()){if(backTo[0]==='edit'&&draft)draft.clientId=data.id;back()}
  };
- if(id)$('#rm').onclick=e=>sure(e.target,()=>{db.clients=db.clients.filter(x=>x.id!==id);save();go('clients')});
+ if(id)$('#rm').onclick=e=>sure(e.target,()=>{db.clients=db.clients.filter(x=>x.id!==id);save();back()});
 };
 
 function expenseForm(){
@@ -771,8 +784,8 @@ V.agency=()=>{
   <div>Agencia: ${num(l.weight)||'?'} lb. Tus pesos: ${n.lb} lb.</div>
   <div>${esc(n.orders.map(i=>cli(i).name+' '+i.number).join(', '))} ${esc(l.note)}</div>
   <p class="note">${diffText(n)}</p><button class="del" data-rml="${esc(l.id)}">Eliminar pago</button></div>`}).join('')||'<p class="empty">Todavía ninguno.</p>'}
- <div class="actions"><button class="wide" id="back">Volver a Ganancias</button></div>`;
- $('#back').onclick=()=>go('profit');
+ <div class="actions"><button class="wide" id="back">Volver</button></div>`;
+ $('#back').onclick=back;
  $('#lok').onclick=()=>{
   const a=cents($('#la').value),ids=[...app.querySelectorAll('[data-o]:checked')].map(e=>e.dataset.o);
   if(!a)return toast('Escribe cuánto pagaste.');
@@ -836,6 +849,8 @@ V.settings=()=>{
 };
 
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{draft=null;go(b.dataset.go)});
+$('#bk').onclick=back;
+history.replaceState({v:view,n:0},'');
 render();
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
