@@ -164,7 +164,7 @@ const GIFTS=['Recarga móvil','Artículo personalizado','Dulces','Otro regalo','
 const STORES=['Amazon','Shein','Temu'];
 const STORE_DEF={feeAmazon:'6.99',feeShein:'2.99',feeTemu:'2.99',minAmazon:'',minShein:'29',minTemu:'20'};
 const RATES={air:'6.00',sea:'3.50',airCost:'2.60',seaCost:'1.79',vipAir:'',vipSea:''};
-const DEF={name:"Scandell's Store",phone:'',logo:'',rate:'',next:1,nextShip:1,deliveryCup:'',withdrawPct:'20',rateNote:'Tasa válida por 24 horas.',transferNote:'Las transferencias tienen un cargo adicional del 10 %.',...RATES,...STORE_DEF};
+const DEF={name:"Scandell's Store",phone:'',logo:'',rate:'',next:1,nextShip:1,deliveryCup:'',withdrawPct:'20',rateNote:'Tasa válida por 24 horas.',vipPerks:'Tarifas más económicas para los envíos.\nAcceso a información más detallada sobre tus pedidos, envíos, estados de la cuenta y demás servicios.\nPrioridad a la hora de revisar y realizar tus pedidos.\nPrioridad de entrega a la hora de distribuir cada pedido.\nAtención VIP y reservación de sesiones de conversación e intercambio con el CEO del negocio sobre las dudas y/o problemas existentes.',transferNote:'Las transferencias tienen un cargo adicional del 10 %.',...RATES,...STORE_DEF};
 const blank=()=>({s:{...DEF},clients:[],invoices:[],accounts:{},expenses:[],lots:[],buys:[],moves:[],credits:[],fund:[],arch:{}});
 /* adapta datos guardados con versiones anteriores */
 function upgrade(){
@@ -174,6 +174,7 @@ function upgrade(){
   db.credits=[];
  }
  if(!db.fund)db.fund=[];
+ if(db.s.vipPerks==='Tarifa especial por libra\nAtención prioritaria\nSorpresas y regalos durante el año')db.s.vipPerks=DEF.vipPerks;
  if(!db.arch)db.arch={};
  for(const i of db.invoices){
   i.kind=i.kind||'pedido';
@@ -418,7 +419,7 @@ function render(){
  $('#bk').hidden=view[0]==='menu';
  $('#hname').textContent=db.s.name;
  $('#hlogo').src=db.s.logo||'icon-192.png';
- const tab={menu:'menu',cash:'cash',archive:'cash',todo:'menu',summary:'clients',buys:'profit',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'settings',settings:'settings'}[view[0]];
+ const tab={menu:'menu',cash:'cash',archive:'cash',todo:'menu',requests:'menu',request:'menu',summary:'clients',buys:'profit',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'settings',settings:'settings'}[view[0]];
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.go===tab));
  V[view[0]](view[1]);
 }
@@ -467,7 +468,7 @@ V.todo=()=>{
  on('[data-done]',d=>{setStep(find(d.done),6);save();render()});
  on('[data-rem]',d=>{const l=p.debts[+d.rem];openWa(cli(l[l.length-1]).phone,reminder(l))});
 };
-const ICONS={cash:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="3"/><circle cx="12" cy="12.5" r="2.8"/><path d="M6.5 9.5v.1M17.5 15.5v.1"/></svg>',todo:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="3"/><path d="M9 3v3M15 3v3M8.5 13.5l2.5 2.5 4.5-5"/></svg>',home:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>',profit:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V5M16 20v-7M22 20H2"/></svg>',clients:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.700-6 6-6s6 2.500 6 6"/><path d="M16 5a3.500 3.500 0 010 6.500M18 14.500c2 .800 3 2.800 3 5.500"/></svg>',accounts:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>',settings:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',new:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'};
+const ICONS={requests:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg>',cash:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="3"/><circle cx="12" cy="12.5" r="2.8"/><path d="M6.5 9.5v.1M17.5 15.5v.1"/></svg>',todo:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="3"/><path d="M9 3v3M15 3v3M8.5 13.5l2.5 2.5 4.5-5"/></svg>',home:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>',profit:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V5M16 20v-7M22 20H2"/></svg>',clients:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.700-6 6-6s6 2.500 6 6"/><path d="M16 5a3.500 3.500 0 010 6.500M18 14.500c2 .800 3 2.800 3 5.500"/></svg>',accounts:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>',settings:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>',new:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'};
 
 V.menu=()=>{
  const owed=db.invoices.filter(i=>!i.cancelled).reduce((a,i)=>a+calc(i).due,0);
@@ -477,6 +478,7 @@ V.menu=()=>{
  app.innerHTML=`<div class="menu">
  ${tile('new','Nueva factura','De pedido o de envío','gold')}
  ${tile('todo','Pendientes de hoy',(p=>`${p.buy.length} por comprar, ${p.invoice.length+p.deliver.length} por entregar, ${p.debts.length} deben`)(pending()))}
+ ${tile('requests',reqs.length?`Solicitudes (${reqs.length})`:'Solicitudes',reqs.length?`${reqs.length} esperando tu respuesta`:'Pedidos que piden tus clientes',reqs.length?'gold':'')}
  ${tile('home','Facturas',`${n(db.invoices.length,'factura','facturas')}, por cobrar ${usd(owed)}`)}
  ${tile('cash','Caja','Tu dinero, cambios y retiros')}
  ${tile('profit','Ganancias','Cuánto gana tu negocio')}
@@ -638,6 +640,7 @@ V.edit=id=>{
  <h3>Artículos</h3>
  <div id="items">${d.items.map((it,n)=>`<div class="line" data-n="${n}">
   <input data-i="desc" aria-label="Artículo" placeholder="Artículo" value="${esc(it.desc)}">
+  ${it.link&&safeUrl(it.link)?`<small><a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">Ver enlace del cliente</a></small>`:''}
   <div class="row" style="margin-top:8px;align-items:center">
    <select data-i="store" aria-label="Tienda">${['',...STORES,'Otra'].map(st=>`<option value="${st}" ${st===(it.store||'')?'selected':''}>${st||'Tienda'}</option>`).join('')}</select>
    <label class="chk" ${STORES.includes(it.store)?'':'hidden'}><input type="checkbox" data-i="local" ${it.local?'checked':''}>${it.store==='Amazon'?'Cobra envío':'Envío local'}</label>
@@ -698,7 +701,7 @@ V.edit=id=>{
   if(items.some(i=>!i.desc.trim()||!num(i.qty)||!num(i.price)))return toast('Cada artículo necesita nombre, cantidad y precio.');
   if(!num(d.rate))return toast('Escribe la tasa de cambio de hoy.');
   if(old&&calc({...d,items}).total<calc(d).paid)return toast('El total no puede ser menor que lo ya pagado.');
-  const inv={...d,items};delete inv._for;
+  const inv={...d,items};delete inv._for;delete inv._req;
   if(!inv.taxManual)inv.tax=(autoTax(items)/100).toFixed(2);
   /* fija la tarifa usada para que cambiar Ajustes no altere facturas hechas */
   const used={};
@@ -709,10 +712,84 @@ V.edit=id=>{
   db.s.rate=d.rate;
   if(old)db.invoices[db.invoices.indexOf(old)]=inv;
   else{inv.id=uid();inv.number='F-'+String(db.s.next++).padStart(4,'0');db.invoices.push(inv)}
-  if(save()){draft=null;old?back():swap('inv',inv.id)}
+  if(save()){if(d._req)resolveReq(d._req,'aprobada','');draft=null;old?back():swap('inv',inv.id)}
  };
 };
 
+/* solicitudes de pedido que envían los clientes desde su app */
+const REQQ='scandell-reqq';
+let reqs=[],reqErr='',reqAt='';
+const shortLink=u=>{const t=String(u||'').replace(/^https?:\/\//i,'');return t.length>34?t.slice(0,34)+'…':t};
+const safeUrl=u=>/^https?:\/\//i.test(u)?u:'';
+async function reqCall(path,body){
+ const p=portal();
+ const r=await fetch(p.server+path,{method:'POST',headers:{Authorization:'Bearer '+p.key},body:JSON.stringify(body||{})});
+ const d=await r.json();
+ if(!r.ok||!d.ok)throw new Error(d.error||'El servidor no respondió bien.');
+ return d;
+}
+async function loadReqs(quiet){
+ const p=portal();
+ if(!p.server||!p.key||navigator.onLine===false)return;
+ try{
+  let q=JSON.parse(read(REQQ)||'[]');
+  while(q.length){await reqCall('/api/dueno/resolver',q[0]);q.shift();write(REQQ,JSON.stringify(q))}
+  const d=await reqCall('/api/dueno/solicitudes');
+  reqs=d.solicitudes;reqErr='';reqAt=new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});
+ }catch(e){reqErr=e instanceof TypeError?'No hubo conexión con el servidor.':e.message}
+ if(!quiet&&view[0]==='menu')render();
+}
+async function resolveReq(id,estado,motivo){
+ reqs=reqs.filter(x=>x.id!==id);
+ const item={id,estado,motivo:motivo||''};
+ try{await reqCall('/api/dueno/resolver',item)}catch(e){
+  const q=JSON.parse(read(REQQ)||'[]');q.push(item);write(REQQ,JSON.stringify(q));
+  toast('No se pudo avisar al cliente ahora. Se intentará otra vez.');
+ }
+}
+const reqClient=r=>db.clients.find(c=>c.id===r.cliente);
+V.requests=async()=>{
+ app.innerHTML='<h2>Solicitudes de pedido</h2><p class="empty">Buscando solicitudes…</p>';
+ await loadReqs(true);
+ if(view[0]!=='requests')return;
+ const p=portal();
+ app.innerHTML=`<h2>Solicitudes de pedido</h2>
+ ${!p.server||!p.key?'<p class="note">Primero configura "App de clientes" en Ajustes.</p>':''}
+ ${reqErr?`<p class="note">${esc(reqErr)} Se muestran las últimas que llegaron.</p>`:''}
+ ${reqs.map(r=>{const c=reqClient(r),a=r.articulos||[];return `<button class="item" data-r="${esc(r.id)}"><div>${esc(c?c.name:'Cliente que ya no está')}${c&&c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${fdate(r.fecha.slice(0,10))}, ${a.length} artículo${a.length===1?'':'s'}</small><small>${esc(a.slice(0,2).map(x=>x.detalle||shortLink(x.enlace)).join(', '))}</small></div><div class="r">›</div></button>`}).join('')||'<p class="empty">No hay solicitudes esperando.</p>'}
+ <div class="actions"><button class="wide" id="rld">Buscar solicitudes nuevas</button></div>
+ <p class="note">Cuando apruebas una solicitud, se abre una factura de pedido con sus artículos para que le pongas los precios. Nada se compra hasta que tú lo decidas.</p>`;
+ app.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>go('request',b.dataset.r));
+ $('#rld').onclick=()=>render();
+};
+V.request=id=>{
+ const r=reqs.find(x=>x.id===id);
+ if(!r)return swap('requests');
+ const c=reqClient(r),a=r.articulos||[];
+ app.innerHTML=`<h2>Solicitud de ${esc(c?c.name:'un cliente')}</h2>
+ <p>${fdate(r.fecha.slice(0,10))}${c&&c.vip?' (cliente VIP)':''}</p>
+ ${a.map((x,i)=>`<div class="line"><b>Artículo ${i+1}: ${num(x.cantidad)} x ${esc(x.tienda||'tienda')}</b>
+  ${x.enlace?`<p>${safeUrl(x.enlace)?`<a href="${esc(x.enlace)}" target="_blank" rel="noopener noreferrer">${esc(shortLink(x.enlace))}</a> <button class="link" data-more="${i}" style="all:unset;color:var(--gold);cursor:pointer;text-decoration:underline">Ver más</button><span id="full${i}" hidden style="display:block;overflow-wrap:anywhere;font-size:12px"></span>`:esc(x.enlace)}</p>`:''}
+  ${x.detalle?`<p>${esc(x.detalle)}</p>`:''}
+  ${/^data:image\/jpeg;base64,/.test(x.foto||'')?`<img src="${x.foto}" alt="Foto del artículo ${i+1}" style="max-width:100%;max-height:220px;border-radius:12px">`:''}</div>`).join('')}
+ ${r.nota?`<h3>Nota del cliente</h3><p>${esc(r.nota)}</p>`:''}
+ <div class="actions"><button class="gold wide" id="rap">Aprobar y crear la factura de pedido</button><button class="wide" id="rno">Rechazar</button><button id="rbk">Volver</button></div>
+ <div id="rjb"></div>`;
+ app.querySelectorAll('[data-more]').forEach(b=>b.onclick=()=>{const f=$('#full'+b.dataset.more);f.textContent=a[+b.dataset.more].enlace;f.hidden=!f.hidden;b.textContent=f.hidden?'Ver más':'Ver menos'});
+ $('#rbk').onclick=back;
+ $('#rno').onclick=()=>{
+  $('#rjb').innerHTML='<div class="line"><label for="rmt">Motivo para el cliente (opcional)</label><input id="rmt" maxlength="200" placeholder="Ej: ese artículo no se puede enviar"><div class="actions"><button class="del wide" id="rny">Rechazar solicitud</button></div></div>';
+  $('#rmt').focus();
+  $('#rny').onclick=async()=>{await resolveReq(r.id,'rechazada',$('#rmt').value.trim());swap('requests')};
+ };
+ $('#rap').onclick=()=>{
+  if(!c)return toast('Ese cliente ya no está en tu lista. Créalo primero o rechaza la solicitud.');
+  draft={kind:'pedido',taxManual:false,costStore:'',date:today(),dueDate:'',clientId:c.id,
+   items:a.map(x=>({desc:x.detalle||('Artículo de '+(x.tienda||'tienda')),qty:String(num(x.cantidad)||1),price:'',store:STORES.includes(x.tienda)?x.tienda:(x.tienda?'Otra':''),link:x.enlace||''})),
+   discount:'',tax:'',ship:'',rate:db.s.rate,note:'',showAccounts:true,payments:[],order:{status:ORDER[0],tracking:'',note:''},_for:'new',_req:r.id};
+  go('edit');
+ };
+};
 function accountLines(){return METHODS.map(m=>({m,info:(db.accounts[m]||'').trim()})).filter(a=>a.info).map(a=>m_note(a))}
 function m_note(a){const n=(db.s.transferNote||'').trim();return a.m.startsWith('Transferencia')&&n&&!a.info.includes(n)?{...a,info:a.info+'\n'+n}:a}
 
@@ -1330,6 +1407,17 @@ function portalFund(id){
  return {hay:hasFund(id),usd:usd(Math.round(b.USD*100)),cup:cupText(b.CUP),texto:fundText(b),
   movs:db.fund.filter(f=>f.clientId===id).sort((x,y)=>y.date.localeCompare(x.date)).slice(0,15).map(f=>({fecha:f.date,texto:FUND_KIND[f.kind]||'Movimiento',monto:(f.amount>0?'+':'-')+fundAmt(f.cur,f.amount)}))};
 }
+/* ahorro VIP = (tarifa normal - tarifa cobrada) x libras, desde la fecha VIP */
+function vipStats(c){
+ let sav=0,lbs=0,n=0;
+ for(const i of db.invoices){
+  if(i.clientId!==c.id||!isShip(i)||i.cancelled||(c.vipSince&&i.date<c.vipSince))continue;
+  const normal=num(db.s[i.method]),w=num(i.weight),pl=num(i.priceLb);
+  lbs+=w;n++;
+  if(normal>pl&&w)sav+=Math.round((normal-pl)*w*100);
+ }
+ return {sav,lbs:Math.round(lbs*100)/100,n};
+}
 function portalData(c){
  const mine=db.invoices.filter(i=>i.clientId===c.id);
  const newest=(a,b)=>b.date.localeCompare(a.date)||b.number.localeCompare(a.number);
@@ -1343,7 +1431,10 @@ function portalData(c){
  /* envíos cuyo pedido ya no existe */
  for(const e of mine.filter(i=>isShip(i)&&!i.cancelled&&!orders.some(o=>o.id===i.orderId)).sort(newest))list.push({factura:null,envio:portalInvoice(e)});
  const owing=mine.filter(i=>!i.cancelled&&calc(i).due);
+ const vs=c.vip?vipStats(c):null;
  return {nombre:firstName(callName(c))||callName(c),compras:purchases(c.id).n,fondo:portalFund(c.id),
+  vip:vs?{desde:c.vipSince||'',ahorro:usd(vs.sav),libras:vs.lbs+' lb',envios:vs.n,ventajas:String(db.s.vipPerks||'').split('\n').map(x=>x.trim()).filter(Boolean)}:null,
+  regalos:db.expenses.filter(x=>x.clientId===c.id&&x.show).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,30).map(x=>({fecha:x.date,titulo:x.type,valor:x.giftValue?usd(cents(x.giftValue)):'',detalle:x.giftNote||''})),
   debe:usd(owing.reduce((a,i)=>a+calc(i).due,0)),debeCup:owing.length?cupText(owing.reduce((a,i)=>a+dueCup(i),0)):'',pedidos:list};
 }
 const portalStore=()=>({nombre:db.s.name,telefono:db.s.phone,logo:db.s.logo,cuentas:accountLines().map(a=>({metodo:a.m,info:a.info}))});
@@ -1491,14 +1582,14 @@ V.client=id=>{
  <label for="a">Dirección</label><textarea id="a" rows="2">${esc(c.address)}</textarea>
  <label for="e">Correo electrónico</label><input id="e" type="email" value="${esc(c.email)}">
  <label><input type="checkbox" id="vip" ${c.vip?'checked':''}>Cliente VIP (tarifa especial por libra)</label>
- <div class="row" id="vipbox"><div><label for="va">Aéreo VIP (USD/lb)</label><input id="va" inputmode="decimal" placeholder="${esc(db.s.vipAir||db.s.air)}" value="${esc(c.airPrice)}"></div><div><label for="vs">Marítimo VIP (USD/lb)</label><input id="vs" inputmode="decimal" placeholder="${esc(db.s.vipSea||db.s.sea)}" value="${esc(c.seaPrice)}"></div></div>
+ <div id="vipbox"><div class="row"><div><label for="va">Aéreo VIP (USD/lb)</label><input id="va" inputmode="decimal" placeholder="${esc(db.s.vipAir||db.s.air)}" value="${esc(c.airPrice)}"></div><div><label for="vs">Marítimo VIP (USD/lb)</label><input id="vs" inputmode="decimal" placeholder="${esc(db.s.vipSea||db.s.sea)}" value="${esc(c.seaPrice)}"></div></div><label for="vd">VIP desde</label><input id="vd" type="date" value="${esc(c.vipSince||today())}"></div>
  <div class="actions"><button id="back">Volver</button><button class="pri" id="ok">Guardar cliente</button>${id?'<button class="del wide" id="rm">Eliminar cliente</button>':''}</div><div id="rmcl"></div>
  ${p?fundBox(id):''}
  ${id&&c.phone?`<h3>Contactar</h3><div class="actions"><button id="kcall">Llamar</button><button id="ksms">SMS</button><button id="kwa">WhatsApp</button>${c.email?'<button id="kmail">Correo</button>':''}</div>`:''}
  ${p?'<h3>App de clientes</h3><div id="acc"></div>':''}
  ${p&&p.n?'<div class="actions"><button class="gold wide" id="sumc">Resumen para el cliente</button></div>':''}
  ${p?`<h3 id="sec-regalos">Regalos y premios</h3>
- ${p.gifts.map(x=>`<div class="item"><div>${esc(x.type)}<small>${fdate(x.date)} ${esc(x.desc)}</small></div><div class="r">${usd(x.usdCents)} <button class="del" data-rmx="${esc(x.id)}" aria-label="Quitar regalo">✕</button></div></div>`).join('')||'<p class="empty">Todavía ninguno.</p>'}
+ ${p.gifts.map(x=>`<div class="item"><div>${esc(x.type)}<small>${fdate(x.date)} ${esc(x.desc)}${x.show?' · el cliente lo ve':''}</small></div><div class="r">${usd(x.usdCents)} ${x.type==='Otro gasto'?'':`<button data-tgx="${esc(x.id)}" style="font-size:12px;padding:6px 9px">${x.show?'Ocultar':'Mostrar'}</button> `}<button class="del" data-rmx="${esc(x.id)}" aria-label="Quitar regalo">✕</button></div></div>`).join('')||'<p class="empty">Todavía ninguno.</p>'}
  ${expenseForm()}`:''}
  ${p&&p.n?`<h3 id="sec-hist">Historial de compras</h3>${p.list.map(i=>`<button class="item" data-inv="${esc(i.id)}"><div>${esc(i.number)}<small>${fdate(i.date)}${shipOf(i)?', envío '+esc(shipOf(i).number):''}</small></div><div class="r">${usd(calc(i).total)}<br>${chip(status(i))}</div></button>`).join('')}`:''}`;
  app.querySelectorAll('[data-inv]').forEach(b=>b.onclick=()=>go('inv',b.dataset.inv));
@@ -1517,7 +1608,7 @@ V.client=id=>{
  $('#vip').onchange=e=>$('#vipbox').hidden=!e.target.checked;
  $('#back').onclick=back;
  $('#ok').onclick=()=>{
-  const data={...(c.portal?{portal:c.portal}:{}),id:id||uid(),name:$('#n').value.trim(),nick:$('#nk').value.trim(),useNick:$('#nu').checked&&!!$('#nk').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
+  const data={...(c.portal?{portal:c.portal}:{}),id:id||uid(),name:$('#n').value.trim(),nick:$('#nk').value.trim(),useNick:$('#nu').checked&&!!$('#nk').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,vipSince:$('#vip').checked?($('#vd').value||today()):'',airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
   if(!data.name)return toast('Escribe el nombre.');
   const i=db.clients.findIndex(x=>x.id===data.id);
   i<0?db.clients.push(data):db.clients[i]=data;
@@ -1553,19 +1644,24 @@ const walletOptions=(sel,list=WALLETS)=>list.map(w=>`<option ${w===sel?'selected
 function expenseForm(){
  return `<div class="line"><div class="row"><div><label for="xt">Tipo</label><select id="xt">${GIFTS.map(g=>`<option>${g}</option>`).join('')}</select></div><div><label for="xw">Pagado con</label><select id="xw">${walletOptions('Efectivo CUP')}</select></div></div>
  <div class="row"><div><label for="xa" id="xal">Costo (CUP)</label><input id="xa" inputmode="decimal"></div><div id="xrbox"><label for="xr">Tasa CUP por USD</label><input id="xr" inputmode="decimal"></div></div>
- <div class="row"><div><label for="xd">Detalle (opcional)</label><input id="xd"></div><div><label for="xf">Fecha</label><input id="xf" type="date" value="${today()}"></div></div>
+ <div class="row"><div><label for="xd">Detalle (opcional, privado)</label><input id="xd"></div><div><label for="xf">Fecha</label><input id="xf" type="date" value="${today()}"></div></div>
+ <div id="xsw"><label><input type="checkbox" id="xs">Mostrar al cliente como regalo</label>
+ <div id="xsbox" hidden><div class="row"><div><label for="xv">Valor simbólico (USD)</label><input id="xv" inputmode="decimal" placeholder="Opcional"></div></div><label for="xn">Detalles que verá el cliente</label><textarea id="xn" rows="2" placeholder="Ej: Por tu compra número 10. ¡Gracias!"></textarea></div></div>
  <div class="actions"><button class="wide" id="xok">Registrar gasto</button></div></div>`;
 }
 function bindExpenses(clientId){
+ $('#xs').onchange=()=>$('#xsbox').hidden=!$('#xs').checked;
+ $('#xt').onchange=()=>{$('#xsw').hidden=$('#xt').value==='Otro gasto'};
  $('#xw').onchange=()=>{const c=inCup($('#xw').value);$('#xal').textContent=`Costo (${c?'CUP':'USD'})`;$('#xrbox').hidden=!c};
  $('#xok').onclick=()=>{
   const account=$('#xw').value,c=inCup(account),amount=c?cupNum($('#xa').value):num($('#xa').value),rate=num($('#xr').value);
   if(!amount)return toast('Escribe cuánto te costó.');
   if(c&&!rate)return toast('Escribe la tasa de este gasto.');
-  db.expenses.push({id:uid(),clientId,type:$('#xt').value,desc:$('#xd').value.trim(),account,amount,rate:c?rate:undefined,usdCents:Math.round(amount/(c?rate:1)*100),date:$('#xf').value||today()});
+  db.expenses.push({id:uid(),clientId,type:$('#xt').value,desc:$('#xd').value.trim(),account,amount,rate:c?rate:undefined,usdCents:Math.round(amount/(c?rate:1)*100),date:$('#xf').value||today(),...($('#xs').checked&&$('#xt').value!=='Otro gasto'?{show:true,giftValue:$('#xv').value.trim(),giftNote:$('#xn').value.trim()}:{})});
   if(save())render();
  };
  app.querySelectorAll('[data-rmx]').forEach(b=>b.onclick=()=>sure(b,()=>{db.expenses=db.expenses.filter(x=>x.id!==b.dataset.rmx);save();render()}));
+ app.querySelectorAll('[data-tgx]').forEach(b=>b.onclick=()=>{const x=db.expenses.find(y=>y.id===b.dataset.tgx);if(x){x.show=!x.show;save();render()}});
 }
 
 /* la Caja: entradas y salidas de cada lugar donde hay dinero, en su moneda */
@@ -2039,6 +2135,7 @@ V.settings=()=>{
  <div class="row">${rateBox('air','Aéreo: cobras')}${rateBox('airCost','Aéreo: agencia')}</div>
  <div class="row">${rateBox('sea','Marítimo: cobras')}${rateBox('seaCost','Marítimo: agencia')}</div>
  <div class="row">${rateBox('vipAir','VIP aéreo')}${rateBox('vipSea','VIP marítimo')}</div>
+ <label for="r_vipPerks">Ventajas VIP que verá el cliente (una por línea)</label><textarea id="r_vipPerks" data-r="vipPerks" rows="4">${esc(s.vipPerks)}</textarea>
  ${rateBox('deliveryCup','Tarifa habitual de Delivery (CUP)')}
  <h3>Tiendas (USD)</h3>
  ${STORES.map(st=>`<div class="row">${rateBox('fee'+st,st+': envío'+(st==='Amazon'?'':' local'))}${rateBox('min'+st,st+': mínimo')}</div>`).join('')}
@@ -2103,7 +2200,8 @@ history.replaceState({v:view,n:0},'');
 render();
 lock();
 addEventListener('online',()=>syncSoon(500));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncSoon(500)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncSoon(500);loadReqs()}});
+setTimeout(loadReqs,1200);
 setInterval(sync,60000);
 syncSoon(1500);
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
