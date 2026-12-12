@@ -419,7 +419,7 @@ function render(){
  $('#bk').hidden=view[0]==='menu';
  $('#hname').textContent=db.s.name;
  $('#hlogo').src=db.s.logo||'icon-192.png';
- const tab={menu:'menu',cash:'cash',archive:'cash',todo:'menu',requests:'menu',request:'menu',summary:'clients',buys:'profit',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'settings',settings:'settings'}[view[0]];
+ const tab={menu:'menu',cash:'cash',archive:'cash',todo:'menu',requests:'menu',request:'menu',branches:'settings',branch:'settings',summary:'clients',buys:'profit',agency:'profit',new:'home',shipedit:'home',profit:'profit',home:'home',edit:'home',inv:'home',clients:'clients',client:'clients',accounts:'settings',settings:'settings'}[view[0]];
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.go===tab));
  V[view[0]](view[1]);
 }
@@ -734,6 +734,7 @@ async function loadReqs(quiet){
  try{
   let q=JSON.parse(read(REQQ)||'[]');
   while(q.length){await reqCall('/api/dueno/resolver',q[0]);q.shift();write(REQQ,JSON.stringify(q))}
+  await syncBranchClients(false);
   const d=await reqCall('/api/dueno/solicitudes');
   reqs=d.solicitudes;reqErr='';reqAt=new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});
  }catch(e){reqErr=e instanceof TypeError?'No hubo conexión con el servidor.':e.message}
@@ -748,6 +749,8 @@ async function resolveReq(id,estado,motivo){
  }
 }
 const reqClient=r=>db.clients.find(c=>c.id===r.cliente);
+const reqName=r=>{const c=reqClient(r);return c?c.name:(r.clienteNombre||'Cliente que ya no está')};
+const reqFrom=r=>r.sucursal?(r.sucursal.nombre||'sucursal')+(r.provincia?' ('+r.provincia+')':''):(r.provincia||'');
 V.requests=async()=>{
  app.innerHTML='<h2>Solicitudes de pedido</h2><p class="empty">Buscando solicitudes…</p>';
  await loadReqs(true);
@@ -756,7 +759,7 @@ V.requests=async()=>{
  app.innerHTML=`<h2>Solicitudes de pedido</h2>
  ${!p.server||!p.key?'<p class="note">Primero configura "App de clientes" en Ajustes.</p>':''}
  ${reqErr?`<p class="note">${esc(reqErr)} Se muestran las últimas que llegaron.</p>`:''}
- ${reqs.map(r=>{const c=reqClient(r),a=r.articulos||[];return `<button class="item" data-r="${esc(r.id)}"><div>${esc(c?c.name:'Cliente que ya no está')}${c&&c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${fdate(r.fecha.slice(0,10))}, ${a.length} artículo${a.length===1?'':'s'}</small><small>${esc(a.slice(0,2).map(x=>x.detalle||shortLink(x.enlace)).join(', '))}</small></div><div class="r">›</div></button>`}).join('')||'<p class="empty">No hay solicitudes esperando.</p>'}
+ ${reqs.map(r=>{const c=reqClient(r),a=r.articulos||[];return `<button class="item" data-r="${esc(r.id)}"><div>${esc(reqName(r))}${c&&c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${fdate(r.fecha.slice(0,10))}, ${a.length} artículo${a.length===1?'':'s'}</small>${reqFrom(r)?`<small>${r.sucursal?'Reenviada por ':'Desde '}${esc(reqFrom(r))}</small>`:''}<small>${esc(a.slice(0,2).map(x=>x.detalle||shortLink(x.enlace)).join(', '))}</small></div><div class="r">›</div></button>`}).join('')||'<p class="empty">No hay solicitudes esperando.</p>'}
  <div class="actions"><button class="wide" id="rld">Buscar solicitudes nuevas</button></div>
  <p class="note">Cuando apruebas una solicitud, se abre una factura de pedido con sus artículos para que le pongas los precios. Nada se compra hasta que tú lo decidas.</p>`;
  app.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>go('request',b.dataset.r));
@@ -766,8 +769,9 @@ V.request=id=>{
  const r=reqs.find(x=>x.id===id);
  if(!r)return swap('requests');
  const c=reqClient(r),a=r.articulos||[];
- app.innerHTML=`<h2>Solicitud de ${esc(c?c.name:'un cliente')}</h2>
+ app.innerHTML=`<h2>Solicitud de ${esc(reqName(r))}</h2>
  <p>${fdate(r.fecha.slice(0,10))}${c&&c.vip?' (cliente VIP)':''}</p>
+ ${r.sucursal?`<p class="note">${r.origen==='sucursal'?'La hizo':'La reenvió'} <b>${esc(r.sucursal.nombre)}</b>${r.provincia?' ('+esc(r.provincia)+')':''}${r.notaSuc?`:<br>${esc(r.notaSuc)}`:'.'}</p>`:r.provincia?`<p>Provincia: ${esc(r.provincia)}</p>`:''}
  ${a.map((x,i)=>`<div class="line"><b>Artículo ${i+1}: ${num(x.cantidad)} x ${esc(x.tienda||'tienda')}</b>
   ${x.enlace?`<p>${safeUrl(x.enlace)?`<a href="${esc(x.enlace)}" target="_blank" rel="noopener noreferrer">${esc(shortLink(x.enlace))}</a> <button class="link" data-more="${i}" style="all:unset;color:var(--gold);cursor:pointer;text-decoration:underline">Ver más</button><span id="full${i}" hidden style="display:block;overflow-wrap:anywhere;font-size:12px"></span>`:esc(x.enlace)}</p>`:''}
   ${x.detalle?`<p>${esc(x.detalle)}</p>`:''}
@@ -782,13 +786,114 @@ V.request=id=>{
   $('#rmt').focus();
   $('#rny').onclick=async()=>{await resolveReq(r.id,'rechazada',$('#rmt').value.trim());swap('requests')};
  };
- $('#rap').onclick=()=>{
-  if(!c)return toast('Ese cliente ya no está en tu lista. Créalo primero o rechaza la solicitud.');
-  draft={kind:'pedido',taxManual:false,costStore:'',date:today(),dueDate:'',clientId:c.id,
+ $('#rap').onclick=async()=>{
+  let cl=c;
+  if(!cl&&r.deSucursal){await syncBranchClients(true);cl=reqClient(r)}
+  if(!cl)return toast('Ese cliente ya no está en tu lista. Créalo primero o rechaza la solicitud.');
+  draft={kind:'pedido',taxManual:false,costStore:'',date:today(),dueDate:'',clientId:cl.id,
    items:a.map(x=>({desc:x.detalle||('Artículo de '+(x.tienda||'tienda')),qty:String(num(x.cantidad)||1),price:'',store:STORES.includes(x.tienda)?x.tienda:(x.tienda?'Otra':''),link:x.enlace||''})),
    discount:'',tax:'',ship:'',rate:db.s.rate,note:'',showAccounts:true,payments:[],order:{status:ORDER[0],tracking:'',note:''},_for:'new',_req:r.id};
   go('edit');
  };
+};
+
+/* clientes que crean las sucursales: llegan aquí solo para leerlos y hacerles facturas */
+let sucAt=0;
+async function syncBranchClients(force){
+ const p=portal();
+ if(!p.server||!p.key||navigator.onLine===false)return;
+ if(!force&&Date.now()-sucAt<15000)return;
+ try{
+  const d=await reqCall('/api/dueno/clientes-sucursal');sucAt=Date.now();
+  let changed=false;const ids=new Set();
+  for(const x of d.clientes){
+   ids.add(x.id);
+   const br={id:x.sucursal,name:x.sucursalNombre||''},c=db.clients.find(k=>k.id===x.id);
+   if(!c){db.clients.push({id:x.id,name:x.nombre,nick:'',useNick:false,phone:x.telefono,address:'',email:'',vip:false,vipSince:'',airPrice:'',seaPrice:'',branch:br});changed=true}
+   else if(c.branch&&(c.name!==x.nombre||c.phone!==x.telefono||c.branch.id!==br.id||c.branch.name!==br.name)){c.name=x.nombre;c.phone=x.telefono;c.branch=br;changed=true}
+  }
+  const before=db.clients.length;
+  db.clients=db.clients.filter(c=>!c.branch||ids.has(c.id)||db.invoices.some(i=>i.clientId===c.id));
+  if(db.clients.length!==before)changed=true;
+  if(changed)save();
+ }catch(e){}
+}
+
+/* sucursales: la lista vive en el servidor; aquí solo se guarda una copia para verla sin internet */
+const SUCK='scandell-suc';
+const PROVS=['Pinar del Río','Artemisa','La Habana','Mayabeque','Matanzas','Cienfuegos','Villa Clara','Sancti Spíritus','Ciego de Ávila','Camagüey','Las Tunas','Holguín','Granma','Santiago de Cuba','Guantánamo','Isla de la Juventud'];
+let sucs=[],sucErr='',sucPin=null;
+try{sucs=JSON.parse(read(SUCK)||'[]')}catch(e){}
+async function loadSucs(){
+ const p=portal();
+ if(!p.server||!p.key){sucErr='';return}
+ try{const d=await reqCall('/api/dueno/sucursales');sucs=d.sucursales;write(SUCK,JSON.stringify(sucs));sucErr=''}
+ catch(e){sucErr=(e instanceof TypeError?'No hubo conexión con el servidor.':e.message)+' Se muestra la última lista guardada.'}
+}
+V.branches=async()=>{
+ app.innerHTML='<h2>Sucursales</h2><p class="empty">Cargando…</p>';
+ await loadSucs();
+ if(view[0]!=='branches')return;
+ const p=portal();
+ app.innerHTML=`<h2>Sucursales</h2>
+ <p>Personas de confianza que atienden a los clientes de su provincia desde su propia app. Los pedidos de las provincias sin sucursal te llegan directo a ti.</p>
+ ${!p.server||!p.key?'<p class="note">Primero configura "App de clientes" en Ajustes.</p>':''}
+ ${sucErr?`<p class="note">${esc(sucErr)}</p>`:''}
+ ${sucs.map(x=>`<button class="item" data-s="${esc(x.id)}"><div>${esc(x.nombre)}<small>${esc(x.provincias.join(', ')||'Sin provincias')}</small><small>${esc(x.telefono)} · ${x.nClientes||0} cliente${x.nClientes===1?'':'s'}</small></div><div class="r">›</div></button>`).join('')||'<p class="empty">Todavía no tienes sucursales.</p>'}
+ <div class="actions"><button class="gold wide" id="sn">+ Nueva sucursal</button><button id="sb">Volver</button></div>
+ <label for="sl">Enlace de la app de las sucursales</label><input id="sl" inputmode="url" autocapitalize="none" placeholder="https://" value="${esc(p.sucLink||'')}">
+ <p class="muted">Es la dirección donde publicaste la app de la sucursal. Se usa para enviarle su acceso por WhatsApp.</p>`;
+ app.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>go('branch',b.dataset.s));
+ $('#sn').onclick=()=>go('branch');
+ $('#sb').onclick=back;
+ $('#sl').onchange=e=>{setPortal({sucLink:webAddress(e.target.value)});toast('Enlace guardado.')};
+};
+V.branch=id=>{
+ const x=id?sucs.find(k=>k.id===id):null;
+ if(id&&!x)return swap('branches');
+ const m=(x&&x.marca)||{},p=portal();
+ const pin=sucPin&&sucPin.id===(id||'')?sucPin:null;
+ app.innerHTML=`<h2>${x?esc(x.nombre):'Nueva sucursal'}</h2>
+ ${pin?`<div class="line"><b>PIN de la responsable (se muestra solo ahora)</b><p style="font:700 30px ui-monospace,monospace;letter-spacing:.2em;text-align:center;user-select:all">${esc(pin.pin)}</p><div class="actions"><button class="gold wide" id="spw">Enviarle su acceso por WhatsApp</button></div></div>`:''}
+ <label for="bn">Nombre de la sucursal</label><input id="bn" value="${esc(x?x.nombre:'')}" placeholder="Leah's Store">
+ <label for="bp">Teléfono de la persona responsable</label><input id="bp" type="tel" value="${esc(x?x.telefono:'')}">
+ <label for="bl">Lema o frase corta (opcional)</label><input id="bl" maxlength="80" value="${esc(m.lema||'')}">
+ <label for="bc">Color de su app</label><input id="bc" type="color" value="${esc(m.color||'#d6336c')}" style="height:46px;padding:4px">
+ <label for="be">Enlace de la app de clientes que usará</label><input id="be" inputmode="url" autocapitalize="none" value="${esc(m.enlace||p.link||'')}">
+ <h3>Provincias que atiende</h3>
+ <div id="bpv">${PROVS.map(v=>`<label style="display:block;margin:6px 0"><input type="checkbox" value="${esc(v)}" ${x&&x.provincias.includes(v)?'checked':''}>${esc(v)}</label>`).join('')}</div>
+ <p class="muted">Los clientes que elijan esas provincias al hacer un pedido pasan primero por ella.</p>
+ <div class="actions"><button id="bk">Volver</button><button class="pri" id="bs">${x?'Guardar':'Crear sucursal'}</button>${x?'<button class="wide" id="bnp">Generar PIN nuevo</button><button class="del wide" id="bdel">Eliminar sucursal</button>':''}</div><div id="bmsg"></div>`;
+ $('#bk').onclick=()=>{sucPin=null;back()};
+ const send=(pn,tel,name)=>{const link=portal().sucLink||'';openWa(tel,`Hola, ya está lista tu app de ${name}.\n${link?'Entra aquí: '+link+'\n':''}Teléfono: ${tel}\nPIN: ${pn}\nCuando entres puedes cambiar el PIN en la pestaña Cuenta.`)};
+ if(pin)$('#spw').onclick=()=>send(pin.pin,pin.tel,pin.name);
+ const save_=async reset=>{
+  const nombre=$('#bn').value.trim(),telefono=$('#bp').value.trim();
+  if(!nombre)return toast('Escribe el nombre de la sucursal.');
+  if(telefono.replace(/\D/g,'').length<8)return toast('Escribe el teléfono completo de la responsable.');
+  const body={id:x?x.id:uid(),nombre,telefono,provincias:[...app.querySelectorAll('#bpv input:checked')].map(i=>i.value),
+   marca:{color:$('#bc').value,lema:$('#bl').value.trim(),enlace:webAddress($('#be').value)},tarifas:x?x.tarifas:{}};
+  const np=!x||reset?newPin().pin:'';
+  if(np)body.pin=np;
+  $('#bs').disabled=true;
+  try{
+   await reqCall('/api/dueno/sucursal',body);
+   await loadSucs();
+   if(np){sucPin={id:body.id,pin:np,tel:telefono,name:nombre};toast(x?'PIN nuevo generado.':'Sucursal creada.');swap('branch',body.id)}
+   else{toast('Guardado.');back()}
+  }catch(e){$('#bs').disabled=false;$('#bmsg').innerHTML=`<p class="note">${esc(e instanceof TypeError?'No hubo conexión con el servidor.':e.message)}</p>`}
+ };
+ $('#bs').onclick=()=>save_(false);
+ if(x){
+  $('#bnp').onclick=()=>{
+   if(!$('#bnp').dataset.s){$('#bnp').dataset.s=1;$('#bnp').textContent='¿Seguro? El PIN anterior dejará de servir';setTimeout(()=>{if($('#bnp')){delete $('#bnp').dataset.s;$('#bnp').textContent='Generar PIN nuevo'}},3500);return}
+   save_(true);
+  };
+  $('#bdel').onclick=async()=>{
+   if(!$('#bdel').dataset.s){$('#bdel').dataset.s=1;$('#bdel').textContent='Toca otra vez para eliminarla';setTimeout(()=>{if($('#bdel')){delete $('#bdel').dataset.s;$('#bdel').textContent='Eliminar sucursal'}},3500);return}
+   try{await reqCall('/api/dueno/sucursal/borrar',{id:x.id});await loadSucs();toast('Sucursal eliminada.');back()}catch(e){$('#bmsg').innerHTML=`<p class="note">${esc(e instanceof TypeError?'No hubo conexión con el servidor.':e.message)}</p>`}
+  };
+ }
 };
 function accountLines(){return METHODS.map(m=>({m,info:(db.accounts[m]||'').trim()})).filter(a=>a.info).map(a=>m_note(a))}
 function m_note(a){const n=(db.s.transferNote||'').trim();return a.m.startsWith('Transferencia')&&n&&!a.info.includes(n)?{...a,info:a.info+'\n'+n}:a}
@@ -1370,7 +1475,7 @@ V.clients=()=>{
  app.innerHTML=`<button class="gold wide" id="new">+ Nuevo cliente</button><h3>Clientes</h3>
   <div class="chips" role="group" aria-label="Filtrar clientes">${FILTERS.map(([k,l,f])=>`<button class="cf ${clientFilter===k?'on':''}" data-f="${k}" aria-pressed="${clientFilter===k}">${l}<i>${all.filter(f).length}</i></button>`).join('')}</div>
   <label for="so">Ordenar por</label><select id="so">${opt('compras','Más compras')}${opt('deuda','Mayor deuda')}${opt('fondo','Mayor fondo')}${opt('reciente','Compra más reciente')}${opt('nombre','Nombre')}</select>`+
-  (rows.map(({c,p})=>`<button class="item" data-id="${esc(c.id)}"><div>${esc(c.name)}${c.nick?` <small style="display:inline">(${esc(c.nick)})</small>`:''}${c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${esc(c.phone)}</small></div><div class="r"><b>${times(p.n)}</b><small>${p.due?'Debe '+usd(p.due):hasFund(c.id)?'Fondo '+fundText(fundBal(c.id)):''}</small></div></button>`).join('')||'<p class="empty">No hay clientes en este filtro.</p>');
+  (rows.map(({c,p})=>`<button class="item" data-id="${esc(c.id)}"><div>${esc(c.name)}${c.nick?` <small style="display:inline">(${esc(c.nick)})</small>`:''}${c.vip?' <span class="chip Pendiente">VIP</span>':''}<small>${esc(c.phone)}${c.branch?' · '+esc(c.branch.name||'sucursal'):''}</small></div><div class="r"><b>${times(p.n)}</b><small>${p.due?'Debe '+usd(p.due):hasFund(c.id)?'Fondo '+fundText(fundBal(c.id)):''}</small></div></button>`).join('')||'<p class="empty">No hay clientes en este filtro.</p>');
  app.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{clientFilter=b.dataset.f;render()});
  $('#so').onchange=e=>{clientSort=e.target.value;render()};
  $('#new').onclick=()=>{backTo=['clients'];go('client')};
@@ -1500,6 +1605,7 @@ function portalStatus(){const e=$('#pstat');if(e)e.textContent=statusText()}
 function accessBox(c){
  const box=$('#acc');if(!box)return;
  const p=portal(),x=c.portal;
+ if(c.branch){box.innerHTML='<p>Su acceso a la app lo da y lo cuida su sucursal.</p>';return}
  if(!p.server||!p.key){box.innerHTML='<p>Primero configura "App de clientes" en Ajustes.</p>';return}
  if(!x){
   box.innerHTML='<button class="wide" id="pon">Dar acceso a la app</button>';
@@ -1574,16 +1680,17 @@ V.client=id=>{
  const c=db.clients.find(c=>c.id===id)||{name:'',phone:'',address:'',email:''};
  const p=id?purchases(id):null;
  app.innerHTML=`<h2>${id?'Ficha del cliente':'Nuevo cliente'}</h2>
+ ${c.branch?`<p class="note">Cliente de <b>${esc(c.branch.name||'una sucursal')}</b>. Su nombre, teléfono y acceso los maneja la sucursal; aquí solo ves sus pedidos y facturas.</p>`:''}
  ${p?`<div class="totals"><button class="tot main" data-to="sec-hist"><span>Ha comprado</span><b>${times(p.n)}</b><small>${p.last?'última: '+fdate(p.last):'todavía ninguna'}</small></button><button class="tot" data-to="sec-hist"><span>Total comprado</span><b>${usd(p.total)}</b><small>${p.due?'debe '+usd(p.due):'sin deudas'}</small></button><button class="tot" data-to="sec-fondo"><span>Fondo</span><b>${fundLine(fundBal(id))}</b><small>ver fondo</small></button><button class="tot" data-to="sec-regalos"><span>Ganancia real con este cliente</span><b>${signed(p.profit)}</b><small>ya restados sus regalos</small></button></div>`:''}
- <label for="n">Nombre</label><input id="n" value="${esc(c.name)}">
+ <label for="n">Nombre</label><input id="n" value="${esc(c.name)}" ${c.branch?'readonly':''}>
  <label for="nk">Apodo (opcional)</label><input id="nk" value="${esc(c.nick)}">
  <label><input type="checkbox" id="nu" ${c.useNick?'checked':''}>Usar el apodo en facturas nuevas, mensajes y su app</label>
- <label for="p">Teléfono</label><input id="p" type="tel" value="${esc(c.phone)}">
+ <label for="p">Teléfono</label><input id="p" type="tel" value="${esc(c.phone)}" ${c.branch?'readonly':''}>
  <label for="a">Dirección</label><textarea id="a" rows="2">${esc(c.address)}</textarea>
  <label for="e">Correo electrónico</label><input id="e" type="email" value="${esc(c.email)}">
  <label><input type="checkbox" id="vip" ${c.vip?'checked':''}>Cliente VIP (tarifa especial por libra)</label>
  <div id="vipbox"><div class="row"><div><label for="va">Aéreo VIP (USD/lb)</label><input id="va" inputmode="decimal" placeholder="${esc(db.s.vipAir||db.s.air)}" value="${esc(c.airPrice)}"></div><div><label for="vs">Marítimo VIP (USD/lb)</label><input id="vs" inputmode="decimal" placeholder="${esc(db.s.vipSea||db.s.sea)}" value="${esc(c.seaPrice)}"></div></div><label for="vd">VIP desde</label><input id="vd" type="date" value="${esc(c.vipSince||today())}"></div>
- <div class="actions"><button id="back">Volver</button><button class="pri" id="ok">Guardar cliente</button>${id?'<button class="del wide" id="rm">Eliminar cliente</button>':''}</div><div id="rmcl"></div>
+ <div class="actions"><button id="back">Volver</button><button class="pri" id="ok">Guardar cliente</button>${id&&!c.branch?'<button class="del wide" id="rm">Eliminar cliente</button>':''}</div><div id="rmcl"></div>
  ${p?fundBox(id):''}
  ${id&&c.phone?`<h3>Contactar</h3><div class="actions"><button id="kcall">Llamar</button><button id="ksms">SMS</button><button id="kwa">WhatsApp</button>${c.email?'<button id="kmail">Correo</button>':''}</div>`:''}
  ${p?'<h3>App de clientes</h3><div id="acc"></div>':''}
@@ -1608,13 +1715,13 @@ V.client=id=>{
  $('#vip').onchange=e=>$('#vipbox').hidden=!e.target.checked;
  $('#back').onclick=back;
  $('#ok').onclick=()=>{
-  const data={...(c.portal?{portal:c.portal}:{}),id:id||uid(),name:$('#n').value.trim(),nick:$('#nk').value.trim(),useNick:$('#nu').checked&&!!$('#nk').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,vipSince:$('#vip').checked?($('#vd').value||today()):'',airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
+  const data={...(c.portal?{portal:c.portal}:{}),...(c.branch?{branch:c.branch}:{}),id:id||uid(),name:$('#n').value.trim(),nick:$('#nk').value.trim(),useNick:$('#nu').checked&&!!$('#nk').value.trim(),phone:$('#p').value.trim(),address:$('#a').value.trim(),email:$('#e').value.trim(),vip:$('#vip').checked,vipSince:$('#vip').checked?($('#vd').value||today()):'',airPrice:$('#va').value.trim(),seaPrice:$('#vs').value.trim()};
   if(!data.name)return toast('Escribe el nombre.');
   const i=db.clients.findIndex(x=>x.id===data.id);
   i<0?db.clients.push(data):db.clients[i]=data;
   if(save()){if(backTo[0]==='edit'&&draft)draft.clientId=data.id;back()}
  };
- if(id)$('#rm').onclick=e=>{
+ if(id&&$('#rm'))$('#rm').onclick=e=>{
   const invs=db.invoices.filter(i=>i.clientId===id),exps=db.expenses.filter(x=>x.clientId===id),fnd=db.fund.filter(f=>f.clientId===id);
   const finish=keep=>{
    const effs=ledger().filter(x=>invs.includes(x.src.inv)||invs.includes(x.src.o)||exps.includes(x.src.o));
@@ -2126,6 +2233,7 @@ V.settings=()=>{
  const rateBox=(k,label)=>`<div><label for="r_${k}">${label}</label><input id="r_${k}" data-r="${k}" inputmode="decimal" value="${esc(s[k])}"></div>`;
  app.innerHTML=`<h2>Ajustes</h2>
  <button class="gold wide" id="goacc">Cuentas de pago</button>
+ <button class="wide" id="gosuc">Sucursales</button>
  <label for="n">Nombre del negocio</label><input id="n" value="${esc(s.name)}">
  <label for="p">Teléfono del negocio</label><input id="p" type="tel" value="${esc(s.phone)}">
  <label for="lg">Logo</label><input id="lg" type="file" accept="image/*">
@@ -2162,6 +2270,7 @@ V.settings=()=>{
  securityBox();
  portalSettings();
  $('#goacc').onclick=()=>go('accounts');
+ $('#gosuc').onclick=()=>go('branches');
  $('#imp').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   try{
